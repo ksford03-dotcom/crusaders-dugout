@@ -792,6 +792,12 @@
       S.games.forEach((gm) => { if (gm.status !== "final") setGame(gm.id, (x) => ({ ...x, battingOrder: [...x.battingOrder, p.id], plan: { ...x.plan, [p.id]: [] } })); });
       setNm("");
     };
+    if (!team) {
+      return html`<${Sheet} title="Setup" onClose=${onClose} tall>
+        <${SignIn} A=${A} />
+        <div className="dim small" style=${{ marginTop: 10 }}>${A.isEditor ? "You're signed in. Close this and tap Create the Crusaders roster." : "Once a coach signs in and creates the roster, the team settings show here."}</div>
+      <//>`;
+    }
     return html`<${Sheet} title="Setup" onClose=${onClose} tall>
       <${SignIn} A=${A} />
       <${Field} label="Team name"><input value=${team.name} onChange=${(e) => setTeam((t) => ({ ...t, name: e.target.value.toUpperCase() }))} /><//>
@@ -815,5 +821,19 @@
   /* ============================================================ */
   /*  Boot                                                         */
   /* ============================================================ */
-  ReactDOM.createRoot(document.getElementById("root")).render(React.createElement(App));
+  class Catch extends React.Component {
+    constructor(p) { super(p); this.state = { err: null }; }
+    static getDerivedStateFromError(err) { return { err }; }
+    componentDidCatch(err) { console.error(err); }
+    render() {
+      if (!this.state.err) return this.props.children;
+      return html`<div className="notice" style=${{ marginTop: 60 }}>
+        <div className="notice-t">Something broke on this screen</div>
+        <div className="notice-b">Your lineup is safe in the database. Reload to get back in.</div>
+        <div style=${{ marginTop: 14 }}><button className="chip blue" onClick=${() => location.reload()}>Reload</button></div>
+        <div className="dim small" style=${{ marginTop: 14 }}>${String((this.state.err && this.state.err.message) || this.state.err).slice(0, 160)}</div>
+      </div>`;
+    }
+  }
+  ReactDOM.createRoot(document.getElementById("root")).render(React.createElement(Catch, null, React.createElement(App)));
 })();
