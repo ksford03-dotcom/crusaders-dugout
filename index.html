@@ -187,6 +187,14 @@ input:focus,button:focus-visible{outline:2px solid var(--blue);outline-offset:1p
 .arow.isout{border-color:var(--red)}
 .arow-h{display:flex;align-items:center;justify-content:space-between;margin-bottom:4px}
 .reasons{display:flex;flex-wrap:wrap;gap:4px}
+.irow{display:flex;align-items:flex-start;gap:9px;width:100%;text-align:left;padding:8px;border-radius:8px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12)}
+.irow.on{border-color:var(--blue);background:rgba(47,107,232,.14)}
+.ibox{flex:none;width:20px;height:20px;border-radius:5px;border:2px solid var(--line);display:flex;align-items:center;justify-content:center;font-weight:900;font-size:12px;margin-top:1px}
+.irow.on .ibox{background:var(--blue);border-color:var(--blue);color:var(--chalk)}
+.itext{display:flex;flex-direction:column;gap:1px;min-width:0}
+.itext b{font-size:13px}.itext small{font-size:11px;color:var(--line)}
+.itext .chg{color:var(--outfield);font-weight:700}
+.gloc{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .card{white-space:pre-wrap;font:600 12px/1.4 ui-monospace,Menlo,Consolas,monospace;background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.12);border-radius:8px;padding:10px;color:var(--chalk)}
 </style>
 <div id="root"></div>

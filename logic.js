@@ -52,6 +52,10 @@
       status: o.status || "planned",   // planned | final
       us: o.us == null ? null : o.us,
       them: o.them == null ? null : o.them,
+      time: o.time || null,           // "15:00", from the GameChanger calendar
+      location: o.location || "",
+      home: o.home == null ? null : o.home,
+      gcUid: o.gcUid || null,         // ties the game to its calendar entry
     };
   }
 
@@ -90,6 +94,7 @@
       depth,
       order: Array.isArray(t.order) ? t.order : [],
       activeId: t.activeId || null,
+      gcCalendarUrl: t.gcCalendarUrl || "",
     };
   }
   function normalizeGame(g) {
@@ -362,7 +367,8 @@
   function lineupText(team, gm) {
     const order = gm.battingOrder.filter((id) => !isOut(gm, id) && team.roster.some((p) => p.id === id));
     const L = [];
-    L.push(`${team.name}${gm.opponent ? ` vs ${gm.opponent}` : ""} — ${pretty(gm.date)}`);
+    L.push(`${team.name}${gm.opponent ? `${gm.home === false ? " @ " : " vs "}${gm.opponent}` : ""} — ${pretty(gm.date)}${gm.time ? " " + fmtTime(gm.time) : ""}`);
+    if (gm.location) L.push(gm.location);
     L.push("", "BATTING");
     order.forEach((id, i) => L.push(`${i + 1}. ${nameOf(team, id)} — ${posOf(gm, id, 0) || "—"}`));
     L.push("", "BY INNING");
@@ -381,6 +387,107 @@
     return out;
   }
 
+  /* ------------------------------------------------------------ */
+  /*  GameChanger schedule (calendar feed, .ics)                    */
+  /* ------------------------------------------------------------ */
+  const TZ = "America/Chicago";
+  const pad2 = (n) => String(n).padStart(2, "0");
+
+  /* "20270306T150000Z" | "20270306T090000" | "20270306" -> {date, time} in TZ */
+  function icsDate(value, params) {
+    const v = String(value || "").trim();
+    const m = v.match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?(Z)?)?$/);
+    if (!m) return null;
+    const [, y, mo, d, hh, mm, , z] = m;
+    if (!hh || /VALUE=DATE(?!-)/i.test(params || "")) return { date: `${y}-${mo}-${d}`, time: null };
+    if (!z) return { date: `${y}-${mo}-${d}`, time: `${hh}:${mm}` }; // already local (TZID or floating)
+    const t = new Date(Date.UTC(+y, +mo - 1, +d, +hh, +mm));
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat("en-US", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+        .formatToParts(t).map((p) => [p.type, p.value])
+    );
+    return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
+  }
+
+  const icsText = (s) => String(s || "").replace(/\\n/gi, " ").replace(/\\([,;\\])/g, "$1").replace(/\s+/g, " ").trim();
+
+  function parseICS(text) {
+    const lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
+    const unfolded = [];
+    lines.forEach((l) => { if (/^[ \t]/.test(l) && unfolded.length) unfolded[unfolded.length - 1] += l.slice(1); else unfolded.push(l); });
+    const events = [];
+    let cur = null;
+    unfolded.forEach((line) => {
+      if (/^BEGIN:VEVENT/i.test(line)) { cur = {}; return; }
+      if (/^END:VEVENT/i.test(line)) { if (cur) events.push(cur); cur = null; return; }
+      if (!cur) return;
+      const i = line.indexOf(":"); if (i < 0) return;
+      const head = line.slice(0, i), value = line.slice(i + 1);
+      const [name, ...params] = head.split(";");
+      const key = name.toUpperCase(), p = params.join(";");
+      if (key === "UID") cur.uid = value.trim();
+      else if (key === "SUMMARY") cur.summary = icsText(value);
+      else if (key === "LOCATION") cur.location = icsText(value);
+      else if (key === "STATUS") cur.status = value.trim().toUpperCase();
+      else if (key === "DTSTART") { const d = icsDate(value, p); if (d) { cur.date = d.date; cur.time = d.time; } }
+    });
+    return events.filter((e) => e.date);
+  }
+
+  const NOT_GAME = /\b(practice|practices|meeting|pictures?|photos?|party|fundrais\w*|banquet|tryouts?|evaluations?|workouts?|cages?|clinics?|bp|batting practice|team\s+(dinner|bonding))\b/i;
+
+  /* what is this calendar entry? {kind: game|other|skip, opponent, home} */
+  function classifyEvent(ev, teamName) {
+    const s = (ev.summary || "").trim();
+    if (ev.status === "CANCELLED") return { kind: "skip", why: "cancelled" };
+    if (NOT_GAME.test(s)) return { kind: "skip", why: "practice/other" };
+    const ours = new RegExp(`\\b(${[teamName || "", "crusaders?", "cru"].filter(Boolean).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\b`, "i");
+    const clean = (x) => (x || "").replace(ours, "").replace(/\((home|away)\)/i, "").replace(/^[\s\-–:|,]+|[\s\-–:|,]+$/g, "").trim();
+    const m = s.match(/^(.*?)\s*(?:\b(vs\.?|v\.)|(@)|\b(at)\b)\s*(.*)$/i);
+    if (m) {
+      const left = m[1], sep = (m[2] || m[3] || m[4] || "").toLowerCase(), right = m[5];
+      const away = sep === "@" || sep === "at";
+      const leftOurs = !clean(left) || ours.test(left);
+      if (leftOurs) return { kind: "game", opponent: clean(right), home: !away };
+      if (ours.test(right)) return { kind: "game", opponent: clean(left), home: away };
+      return { kind: "game", opponent: clean(right) || clean(left), home: !away };
+    }
+    if (/\b(game|scrimmage|tournament|tourney|playoff|championship)\b/i.test(s)) return { kind: "game", opponent: clean(s), home: null };
+    return { kind: "other", opponent: clean(s), home: null };
+  }
+
+  /* compare the feed with the games already in the app */
+  function planImport(team, games, events) {
+    const rows = [];
+    const seen = new Set();
+    events.forEach((ev) => {
+      const c = classifyEvent(ev, team && team.name);
+      const match = games.find((g) => g.gcUid && g.gcUid === ev.uid)
+        || games.find((g) => !g.gcUid && g.date === ev.date && c.opponent && (g.opponent || "").toLowerCase() === c.opponent.toLowerCase());
+      if (match) seen.add(match.id);
+      const incoming = { opponent: c.opponent || ev.summary || "", date: ev.date, time: ev.time || null, location: ev.location || "", home: c.home, gcUid: ev.uid || null };
+      let action;
+      if (c.kind === "skip") action = match && c.why === "cancelled" && match.status !== "final" ? "cancelled" : "skip";
+      else if (!match) action = c.kind === "game" ? "add" : "maybe";
+      else if (match.status === "final") action = "same";
+      else {
+        const changed = ["date", "time", "location", "opponent"].filter((k) => (match[k] || "") !== (incoming[k] || ""));
+        action = changed.length ? "update" : "same";
+        incoming.changed = changed;
+      }
+      rows.push({ key: ev.uid || `${ev.date}|${ev.summary}`, summary: ev.summary || "", why: c.why, action, matchId: match ? match.id : null, ...incoming });
+    });
+    const gone = games.filter((g) => g.gcUid && g.status !== "final" && !seen.has(g.id));
+    rows.sort((a, b) => (a.date + (a.time || "")).localeCompare(b.date + (b.time || "")));
+    return { rows, gone };
+  }
+
+  const fmtTime = (t) => {
+    if (!t) return "";
+    const [h, m] = t.split(":").map(Number);
+    return `${((h + 11) % 12) + 1}:${pad2(m)}${h < 12 ? "a" : "p"}`;
+  };
+
   const api = {
     BENCH, INFIELD, OUTFIELD, POSITIONS, OUT_REASONS, DEFAULT_CODE, DEFAULT_NAMES,
     uid, todayISO, addDays, pretty, posKind,
@@ -389,6 +496,7 @@
     enforceUnique, enforceUniqueGame, setPosIn, copyInning, copyForward, addInningCopy, dropInning,
     fillInning, autoRotate, addInning, candidates, nextUp, coverSpot, setOutIn, bringInTo,
     inningAudit, gameStatus, seasonBenchSeed, resultOf, record, moveInList, lineupText, orderedRoster,
+    parseICS, classifyEvent, planImport, fmtTime,
   };
   root.CRU = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;

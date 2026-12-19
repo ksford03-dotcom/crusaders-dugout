@@ -1,7 +1,7 @@
 /* Keeps the app opening at a field with no signal. Always tries the network
    first, so updates show up as soon as you're online; falls back to the last
    copy it saw. Never touches the database requests. */
-const CACHE = "cru-shell-v2";
+const CACHE = "cru-shell-v3";
 const SHELL = ["./", "index.html", "app.js", "logic.js", "logo.js", "config.js", "manifest.webmanifest", "icon-192.png", "apple-touch-icon.png"];
 
 self.addEventListener("install", (e) => {

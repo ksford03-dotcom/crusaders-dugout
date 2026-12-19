@@ -56,6 +56,19 @@ database already refuses changes from anyone not on the editors list.
 - With no signal the app still opens with the last lineup it saw, but changes
   won't save until you're back online.
 
+## GameChanger schedule
+
+Schedule tab → **From GameChanger**. Paste the team's calendar link once
+(GameChanger app → team → gear → **Schedule Sync → Copy Calendar Link**).
+The app shows new games, changed times or fields, and cancellations; nothing
+changes until you tap **Update**. Practices and other events are skipped.
+Tap **Check for changes** any time a game moves. Each new season's team in
+GameChanger has its own link, so paste the new one when the season turns over.
+
+The link is fetched by a small Supabase function, `gc-calendar`
+(`supabase/functions/gc-calendar/index.ts`). Only signed-in users can call it,
+and it only fetches GameChanger addresses.
+
 ## Files
 
 | File | What it is |

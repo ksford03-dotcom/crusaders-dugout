@@ -119,6 +119,7 @@
     const setTeam = useCallback((fn) => {
       const next = typeof fn === "function" ? fn(teamRef.current) : fn;
       if (!next) return;
+      teamRef.current = next;            // so a second change in the same tap builds on this one
       setTeamRaw(next); queue("meta/team", next);
     }, [queue]);
 
@@ -127,17 +128,20 @@
       if (!cur) return;
       let next = typeof fn === "function" ? fn(cur) : fn;
       if (teamRef.current) next = C.enforceUniqueGame(teamRef.current, next);
+      gamesRef.current = (gamesRef.current || []).map((g) => (g.id === id ? next : g));
       setGamesRaw((gs) => gs.map((g) => (g.id === id ? next : g)));
       queue("games/" + id, next);
     }, [queue]);
 
     const addGameDoc = useCallback((gm) => {
       const next = teamRef.current ? C.enforceUniqueGame(teamRef.current, gm) : gm;
+      gamesRef.current = [...(gamesRef.current || []), next];
       setGamesRaw((gs) => [...(gs || []), next]);
       queue("games/" + gm.id, next);
     }, [queue]);
 
     const deleteGameDoc = useCallback((id) => {
+      gamesRef.current = (gamesRef.current || []).filter((g) => g.id !== id);
       setGamesRaw((gs) => gs.filter((g) => g.id !== id));
       queue("games/" + id, "__delete__");
     }, [queue]);
@@ -341,6 +345,7 @@
         ${sheet && sheet.avail && html`<${AvailabilitySheet} ...${ctx} gm=${games.find((x) => x.id === sheet.avail)} onClose=${() => setSheet(null)} />`}
         ${sheet && sheet.editGame && html`<${GameEditSheet} ...${ctx} gm=${games.find((x) => x.id === sheet.editGame)} onClose=${() => setSheet(null)} />`}
         ${sheet === "addGames" && html`<${AddGamesSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
+        ${sheet === "gcImport" && html`<${GcImportSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
       </div>`;
   }
 
@@ -357,7 +362,7 @@
       <div className="hdr-mid">
         <div className="hdr-1"><span className="team">${name}</span><span className="appname">Dugout Manager</span></div>
         <div className="hdr-2">
-          ${g ? html`<span>${g.opponent ? "vs " + g.opponent : "No opponent"} · ${C.pretty(g.date)}${g.status === "final" ? " · final" : ""}</span>` : null}
+          ${g ? html`<span>${g.opponent ? (g.home === false ? "@ " : "vs ") + g.opponent : "No opponent"} · ${C.pretty(g.date)}${g.time ? " " + C.fmtTime(g.time) : ""}${g.status === "final" ? " · final" : ""}</span>` : null}
           ${note ? html`<span className="note">${note}</span>` : html`<span className=${"dot " + S.phase}></span>`}
           ${S.lastSync && !note ? html`<span className="dim">${ago(S.lastSync)}</span>` : null}
           ${!A.ready ? null : !A.email ? html`<span className="lock">View only</span>` : !A.isEditor ? html`<span className="lock">Not an editor</span>` : null}
@@ -623,7 +628,7 @@
   function Schedule(ctx) {
     const { team, games, ordered, g, setActive, removeGame, moveGame, setGame, setSheet } = ctx;
     return html`<div className="sched">
-      <div className="row tools top"><span className="dim small">Tap a game to manage it. Everything else follows.</span><${Chip} small kind="blue" onClick=${() => setSheet("addGames")}>Add games<//></div>
+      <div className="row tools top"><span className="dim small grow">Tap a game to manage it.</span><${Chip} small onClick=${() => setSheet("gcImport")}>From GameChanger<//><${Chip} small kind="blue" onClick=${() => setSheet("addGames")}>Add games<//></div>
       <div className="glist">
         ${ordered.map((gm, i) => {
           const st = C.gameStatus(team, gm);
@@ -633,7 +638,8 @@
           return html`<div key=${gm.id} className=${"grow" + (now ? " now" : "")}>
             <button className="gmain" onClick=${() => setActive(gm.id)}>
               <span className="gopp">${gm.opponent || "Unnamed opponent"}</span>
-              <span className="gmeta">${C.pretty(gm.date)} · ${gm.innings} inn · ${st.playing} in${outN ? ` · ${outN} out` : ""}</span>
+              <span className="gmeta">${C.pretty(gm.date)}${gm.time ? " " + C.fmtTime(gm.time) : ""}${gm.home === true ? " · home" : gm.home === false ? " · away" : ""} · ${gm.innings} inn · ${st.playing} in${outN ? ` · ${outN} out` : ""}</span>
+              ${gm.location ? html`<span className="gmeta gloc">${gm.location}</span>` : null}
               ${gm.status === "final"
                 ? html`<span className=${"gres " + (res || "")}>${res ? `${res} ${gm.us}–${gm.them}` : "Final"}</span>`
                 : html`<span className=${st.ready ? "okay" : "warn"}>${st.ready ? "Plan set" : st.holes + " open"}</span>`}
@@ -692,6 +698,119 @@
           </div>`;
         })}
       </div><//>`;
+  }
+
+  /* ============================================================ */
+  /*  Import the schedule from GameChanger's calendar link         */
+  /* ============================================================ */
+  async function fetchGcCalendar(url) {
+    if (!sb) return { error: "The app couldn't reach the database." };
+    const { data, error } = await sb.functions.invoke("gc-calendar", { body: { url } });
+    if (!error) return data && data.ics ? { ics: data.ics } : { error: "No calendar came back." };
+    let msg = "";
+    try { const body = await error.context.json(); msg = body && body.error; } catch (e) {}
+    if (!msg && error.context && error.context.status === 401) msg = "Sign in first (Setup), then try again.";
+    return { error: msg || "Couldn't load the calendar. Check your signal and try again." };
+  }
+
+  function GcImportSheet({ team, games, g, S, setTeam, canEdit, say, onClose }) {
+    const [url, setUrl] = useState(team.gcCalendarUrl || "");
+    const [busy, setBusy] = useState(false);
+    const [err, setErr] = useState("");
+    const [plan, setPlan] = useState(null);
+    const [pick, setPick] = useState({});
+    const [showSkipped, setShowSkipped] = useState(false);
+
+    const load = async () => {
+      if (!canEdit) { setErr("Sign in as a coach (Setup) to import."); return; }
+      if (!url.trim()) { setErr("Paste the calendar link from GameChanger first."); return; }
+      setBusy(true); setErr(""); setPlan(null);
+      const r = await fetchGcCalendar(url.trim());
+      setBusy(false);
+      if (r.error) { setErr(r.error); return; }
+      const events = C.parseICS(r.ics);
+      if (!events.length) { setErr("The calendar came back empty. Is the season's schedule entered in GameChanger yet?"); return; }
+      const p = C.planImport(team, games, events);
+      const on = {};
+      p.rows.forEach((row) => { on[row.key] = row.action === "add" || row.action === "update"; });
+      setPick(on); setPlan(p);
+      if (url.trim() !== team.gcCalendarUrl) setTeam((t) => ({ ...t, gcCalendarUrl: url.trim() }));
+    };
+
+    const apply = () => {
+      const chosen = plan.rows.filter((r) => pick[r.key]);
+      const base = g || games[0];
+      const fields = (r) => ({ opponent: r.opponent, date: r.date, time: r.time, location: r.location, home: r.home, gcUid: r.gcUid });
+      const added = [];
+      chosen.forEach((r) => {
+        if (r.action === "add" || r.action === "maybe") {
+          const gm = C.makeGame({ ...fields(r), innings: base ? base.innings : 4, battingOrder: base ? base.battingOrder.slice() : team.roster.map((p) => p.id) });
+          S.addGameDoc(gm); added.push(gm);
+        } else if (r.action === "update" && r.matchId) {
+          S.setGame(r.matchId, (x) => ({ ...x, ...fields(r) }));
+        } else if (r.action === "cancelled" && r.matchId) {
+          S.deleteGameDoc(r.matchId);
+        }
+      });
+      const removed = new Set(chosen.filter((r) => r.action === "cancelled").map((r) => r.matchId));
+      // schedule order follows the calendar: dated games by date and time
+      setTeam((t) => {
+        const all = [...games.filter((x) => !removed.has(x.id)), ...added].map((x) => {
+          const upd = chosen.find((r) => r.matchId === x.id && r.action === "update");
+          return upd ? { ...x, date: upd.date, time: upd.time } : x;
+        });
+        all.sort((a, b) => (a.date + (a.time || "")).localeCompare(b.date + (b.time || "")));
+        const order = all.map((x) => x.id);
+        const keepActive = order.includes(t.activeId) ? t.activeId : order[0];
+        return { ...t, order, activeId: keepActive };
+      });
+      const n = chosen.length;
+      say(n ? `Schedule updated: ${n} change${n === 1 ? "" : "s"}` : "Nothing to change");
+      onClose();
+    };
+
+    const label = { add: "New", update: "Changed", cancelled: "Cancelled in GC", maybe: "Not sure it's a game", same: "Already in app", skip: "Skipped" };
+    const groups = plan ? ["add", "update", "cancelled", "maybe", "same"].map((a) => [a, plan.rows.filter((r) => r.action === a)]).filter(([, rs]) => rs.length) : [];
+    const skipped = plan ? plan.rows.filter((r) => r.action === "skip") : [];
+    const count = plan ? plan.rows.filter((r) => pick[r.key] && r.action !== "same").length : 0;
+
+    return html`<${Sheet} title="Schedule from GameChanger" onClose=${onClose} tall>
+      ${!plan ? html`
+        <div className="dim small" style=${{ lineHeight: 1.45 }}>
+          In the GameChanger app: open the team, tap the gear, then <b>Schedule Sync → Copy Calendar Link</b>. Paste it here once and the app remembers it, so later you just tap Check for changes.
+        </div>
+        <${Field} label="GameChanger calendar link"><input id="gc-url" value=${url} onChange=${(e) => setUrl(e.target.value)} placeholder="webcal://… or https://…" autoCapitalize="off" autoCorrect="off" spellCheck=${false} /><//>
+        <${Chip} kind="blue" disabled=${busy} onClick=${load} style=${{ width: "100%", padding: 12 }}>${busy ? "Getting the schedule…" : team.gcCalendarUrl ? "Check for changes" : "Get schedule"}<//>
+        ${err ? html`<div className="panel red small" style=${{ marginTop: 10 }}>${err}</div>` : null}
+        <div className="dim small" style=${{ marginTop: 10 }}>Tournament games you add by hand stay as they are. Nothing changes until you review the list and tap Update.</div>`
+      : html`
+        ${groups.map(([a, rs]) => html`<div key=${a}>
+          <div className="sec-t">${label[a]} <span className="dim small">(${rs.length})</span></div>
+          <div className="list">
+            ${rs.map((r) => {
+              const locked = a === "same";
+              const on = !!pick[r.key];
+              return html`<button key=${r.key} className=${"irow" + (on ? " on" : "") + (locked ? " faded" : "")} disabled=${locked}
+                  onClick=${() => setPick({ ...pick, [r.key]: !on })}>
+                <span className="ibox">${locked ? "·" : on ? "✓" : ""}</span>
+                <span className="itext">
+                  <b>${r.home === false ? "@ " : r.home === true ? "vs " : ""}${r.opponent || r.summary || "Untitled"}</b>
+                  <small>${C.pretty(r.date)}${r.time ? " " + C.fmtTime(r.time) : ""}${r.location ? " · " + r.location : ""}</small>
+                  ${a === "update" ? html`<small className="chg">Changes: ${(r.changed || []).join(", ")}</small>` : null}
+                  ${a === "cancelled" ? html`<small className="chg">Tick to remove it from the app</small>` : null}
+                </span>
+              </button>`;
+            })}
+          </div>
+        </div>`)}
+        ${plan.gone.length ? html`<div className="panel small" style=${{ marginTop: 10 }}>No longer on the GameChanger calendar: ${plan.gone.map((x) => `${x.opponent || "game"} ${C.pretty(x.date)}`).join(", ")}. Left in the app; delete them from Schedule if they're off.</div>` : null}
+        ${skipped.length ? html`<button className="chip sm ghostb" style=${{ marginTop: 8, paddingLeft: 0 }} onClick=${() => setShowSkipped(!showSkipped)}>${showSkipped ? "Hide" : "Show"} ${skipped.length} skipped (practices and other events)</button>` : null}
+        ${showSkipped ? html`<div className="dim small" style=${{ lineHeight: 1.5 }}>${skipped.map((r) => html`<div key=${r.key}>${C.pretty(r.date)} · ${r.summary}</div>`)}</div>` : null}
+        <div className="row" style=${{ marginTop: 14, gap: 8 }}>
+          <${Chip} onClick=${() => setPlan(null)}>Back<//>
+          <${Chip} kind="blue" onClick=${apply} disabled=${!count} style=${{ flex: 1, padding: 12 }}>${count ? `Update ${count} game${count === 1 ? "" : "s"}` : "Nothing to update"}<//>
+        </div>`}
+    <//>`;
   }
 
   /* ============================================================ */
