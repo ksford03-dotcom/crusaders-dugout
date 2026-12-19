@@ -56,6 +56,8 @@
       location: o.location || "",
       home: o.home == null ? null : o.home,
       gcUid: o.gcUid || null,         // ties the game to its calendar entry
+      runLimit: o.runLimit === undefined ? 7 : o.runLimit,   // runs per inning; null = no limit (tournaments)
+      slowPitcher: !!o.slowPitcher,   // facing a slow pitcher: dings hitters flagged for it
     };
   }
 

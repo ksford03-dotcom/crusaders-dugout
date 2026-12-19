@@ -22,12 +22,13 @@
   const CACHE = "cru:cache:v1";
 
   function splitDocs(rows) {
-    let team = null; const games = [];
+    let team = null, ratings = null; const games = [];
     rows.forEach((r) => {
-      if (r.path === "meta/team") team = C.normalizeTeam(r.data);
+      if (r.path === "meta/ratings") ratings = (r.data && r.data.players) || {};
+      else if (r.path === "meta/team") team = C.normalizeTeam(r.data);
       else if (r.path.startsWith("games/")) { const g = C.normalizeGame(r.data); if (g) games.push(g); }
     });
-    return { team, games };
+    return { team, games, ratings };
   }
 
   function useSync(auth) {
@@ -36,6 +37,9 @@
     const [writeBlocked, setWriteBlocked] = useState(false);
     const [team, setTeamRaw] = useState(cached ? C.normalizeTeam(cached.team) : null);
     const [games, setGamesRaw] = useState(cached ? (cached.games || []).map(C.normalizeGame).filter(Boolean) : null);
+    const [ratings, setRatingsRaw] = useState((cached && cached.ratings) || {});
+    const ratingsRef = useRef({});
+    ratingsRef.current = ratings;
     const [lastSync, setLastSync] = useState(null);
     const pending = useRef({});
     const timers = useRef({});
@@ -46,15 +50,16 @@
     // keep a copy on the phone so the lineup opens with no signal
     useEffect(() => {
       if (!team && !games) return;
-      try { localStorage.setItem(CACHE, JSON.stringify({ team, games })); } catch (e) {}
-    }, [team, games]);
+      try { localStorage.setItem(CACHE, JSON.stringify({ team, games, ratings })); } catch (e) {}
+    }, [team, games, ratings]);
 
     const loadAll = useCallback(async () => {
       if (!sb) return;
       const { data, error } = await sb.from("docs").select("path,data");
       if (error) { console.warn("load", error); setPhase((p) => (p === "loading" ? "slow" : p)); return; }
-      const { team: t, games: gs } = splitDocs(data || []);
+      const { team: t, games: gs, ratings: rt } = splitDocs(data || []);
       setTeamRaw(pending.current["meta/team"] || t);
+      if (!pending.current["meta/ratings"]) setRatingsRaw(rt || {});
       const merged = gs.map((g) => pending.current["games/" + g.id] || g);
       Object.keys(pending.current).forEach((k) => {
         const v = pending.current[k];
@@ -79,6 +84,7 @@
             return;
           }
           if (path === "meta/team") setTeamRaw(C.normalizeTeam(msg.new.data));
+          else if (path === "meta/ratings") setRatingsRaw((msg.new.data && msg.new.data.players) || {});
           else if (path.startsWith("games/")) {
             const g = C.normalizeGame(msg.new.data); if (!g) return;
             setGamesRaw((gs) => { const list = gs || []; return list.some((x) => x.id === g.id) ? list.map((x) => (x.id === g.id ? g : x)) : [...list, g]; });
@@ -146,7 +152,13 @@
       queue("games/" + id, "__delete__");
     }, [queue]);
 
-    return { phase, writeBlocked, team, games, lastSync, setTeam, setGame, addGameDoc, deleteGameDoc, reload: loadAll };
+    const setRatings = useCallback((fn) => {
+      const next = typeof fn === "function" ? fn(ratingsRef.current) : fn;
+      ratingsRef.current = next;
+      setRatingsRaw(next); queue("meta/ratings", { players: next });
+    }, [queue]);
+
+    return { phase, writeBlocked, team, games, ratings, lastSync, setTeam, setGame, addGameDoc, deleteGameDoc, setRatings, reload: loadAll };
   }
 
   /* ============================================================ */
@@ -286,6 +298,7 @@
     const setGame = guard((id, fn) => S.setGame(id, fn));
     const setTeam = guard((fn) => S.setTeam(fn));
     const setActive = guard((id) => S.setTeam((t) => ({ ...t, activeId: id })));
+    const setRatings = guard((fn) => S.setRatings(fn));
 
     const addGame = guard((o) => {
       const src = o.copyFrom ? games.find((x) => x.id === o.copyFrom) : null;
@@ -296,6 +309,7 @@
         battingOrder: src ? src.battingOrder.slice() : g ? g.battingOrder.slice() : team.roster.map((p) => p.id),
         plan: src ? JSON.parse(JSON.stringify(src.plan)) : {},
         out: src ? { ...src.out } : {},
+        runLimit: o.runLimit !== undefined ? o.runLimit : src ? src.runLimit : 7,
       });
       S.addGameDoc(gm);
       S.setTeam((t) => ({ ...t, order: [...t.order.filter((x) => x !== gm.id), gm.id], activeId: o.activate === false ? t.activeId : gm.id }));
@@ -317,7 +331,7 @@
     }));
 
 
-    const ctx = { S, A, team, games, ordered, g, canEdit, setGame, setTeam, setActive, addGame, removeGame, moveGame, say, setSheet, view, setView };
+    const ctx = { S, A, team, games, ordered, g, canEdit, setGame, setTeam, setActive, addGame, removeGame, moveGame, say, setSheet, view, setView, ratings: S.ratings || {}, setRatings };
 
     /* ---- screens that replace the app ---- */
     let body;
@@ -346,6 +360,8 @@
         ${sheet && sheet.editGame && html`<${GameEditSheet} ...${ctx} gm=${games.find((x) => x.id === sheet.editGame)} onClose=${() => setSheet(null)} />`}
         ${sheet === "addGames" && html`<${AddGamesSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "gcImport" && html`<${GcImportSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
+        ${sheet === "suggest" && g && html`<${SuggestSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
+        ${sheet === "ratings" && team && html`<${RatingsSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
       </div>`;
   }
 
@@ -559,7 +575,7 @@
   /*  Batting order (drag)                                         */
   /* ============================================================ */
   function Batting(ctx) {
-    const { team, g, setGame, canEdit, say } = ctx;
+    const { team, g, setGame, canEdit, say, setSheet } = ctx;
     const order = C.orderedRoster(team, g);
     const inPlay = order.filter((p) => !C.isOut(g, p.id));
     const outs = order.filter((p) => C.isOut(g, p.id));
@@ -572,7 +588,8 @@
       setGame(g.id, (gm) => ({ ...gm, battingOrder: [...moved, ...outs.map((p) => p.id)] }));
     });
     return html`<div className="bat">
-      <div className="row tools top"><span className="dim small">Drag a name to move him. Inning 1 position shown.</span>
+      <div className="row tools top"><span className="dim small grow">Drag a name to move him.</span>
+        <${Chip} small kind="blue" onClick=${() => setSheet("suggest")}>Suggest order<//>
         <${Chip} small onClick=${() => setGame(g.id, (gm) => ({ ...gm, battingOrder: [...ids.slice(3), ...ids.slice(0, 3), ...outs.map((p) => p.id)] }))}>Rotate 3<//></div>
       <div className="blist">
         ${inPlay.map((p, i) => html`<div key=${p.id} className=${"brow" + (drag && drag.over === "bat:" + p.id ? " over" : "") + (drag && drag.key === "bat:" + p.id ? " lifting" : "")} data-drop=${"bat:" + p.id} ...${bind("bat:" + p.id, p.name)}>
@@ -665,15 +682,17 @@
     return html`<${Sheet} title="Game details" onClose=${onClose}>
       <${Field} label="Opponent"><input value=${gm.opponent} onChange=${(e) => setGame(gm.id, (x) => ({ ...x, opponent: e.target.value }))} placeholder="Opponent or tournament" /><//>
       <${Field} label="Date"><input type="date" value=${gm.date} onChange=${(e) => setGame(gm.id, (x) => ({ ...x, date: e.target.value }))} /><//>
+      <${Field} label="Run limit per inning"><div className="seg">${[[7, "7 (league)"], [null, "None"], [5, "5"], [10, "10"]].map(([v, l]) => html`<button key=${l} className=${"segb" + ((gm.runLimit === undefined ? 7 : gm.runLimit) === v ? " on" : "")} onClick=${() => setGame(gm.id, (x) => ({ ...x, runLimit: v }))}>${l}</button>`)}</div><//>
+      <${Chip} on=${gm.slowPitcher} onClick=${() => setGame(gm.id, (x) => ({ ...x, slowPitcher: !x.slowPitcher }))} style=${{ width: "100%", justifyContent: "flex-start", marginTop: 4 }}>${gm.slowPitcher ? "✓ " : ""}Facing a slow pitcher<//>
       <${Field} label="Innings planned"><div className="seg">${[3, 4, 5, 6, 7].map((n) => html`<button key=${n} className=${"segb" + (gm.innings === n ? " on" : "")} onClick=${() => setGame(gm.id, (x) => { let y = x; while (y.innings > n) y = C.dropInning(y); return { ...y, innings: n }; })}>${n}</button>`)}</div><//>
     <//>`;
   }
 
   function AddGamesSheet({ g, addGame, onClose }) {
-    const [d, setD] = useState({ opponent: "", date: g ? C.addDays(g.date, 7) : C.todayISO(), count: 1, copy: true });
+    const [d, setD] = useState({ opponent: "", date: g ? C.addDays(g.date, 7) : C.todayISO(), count: 1, copy: true, tourney: false });
     const go = () => {
       const n = Math.max(1, Math.min(6, d.count));
-      for (let k = 0; k < n; k++) addGame({ opponent: n === 1 ? d.opponent : `${d.opponent || "Game"} ${k + 1}`, date: d.date, copyFrom: d.copy && g ? g.id : null, activate: k === 0 });
+      for (let k = 0; k < n; k++) addGame({ opponent: n === 1 ? d.opponent : `${d.opponent || "Game"} ${k + 1}`, date: d.date, copyFrom: d.copy && g ? g.id : null, activate: k === 0, runLimit: d.tourney ? null : 7 });
       onClose();
     };
     return html`<${Sheet} title="Add games" onClose=${onClose}>
@@ -681,6 +700,7 @@
       <${Field} label="Date"><input type="date" value=${d.date} onChange=${(e) => setD({ ...d, date: e.target.value })} /><//>
       <${Field} label="How many"><div className="seg">${[1, 2, 3, 4, 5].map((n) => html`<button key=${n} className=${"segb" + (d.count === n ? " on" : "")} onClick=${() => setD({ ...d, count: n })}>${n}</button>`)}</div><//>
       <${Chip} on=${d.copy} onClick=${() => setD({ ...d, copy: !d.copy })} style=${{ width: "100%", justifyContent: "flex-start", marginTop: 8 }}>${d.copy ? "✓ " : ""}Start each from the current game's plan<//>
+      <${Chip} on=${d.tourney} onClick=${() => setD({ ...d, tourney: !d.tourney })} style=${{ width: "100%", justifyContent: "flex-start", marginTop: 8 }}>${d.tourney ? "✓ " : ""}Tournament (no run limit)<//>
       <${Chip} kind="blue" onClick=${go} style=${{ width: "100%", marginTop: 12, padding: 12 }}>Add to schedule<//>
     <//>`;
   }
@@ -814,6 +834,116 @@
   }
 
   /* ============================================================ */
+  /*  Batting order suggestion                                     */
+  /* ============================================================ */
+  const L = window.CRU_LINEUP;
+
+  function SuggestSheet({ team, g, ordered, ratings, setGame, canEdit, say, onClose }) {
+    const [rotate, setRotate] = useState(true);
+    const [protect, setProtect] = useState(true);
+    const [pins, setPins] = useState({});
+    const [busy, setBusy] = useState(true);
+    const [progress, setProgress] = useState(0);
+    const [res, setRes] = useState(null);
+    const run = useRef(0);
+
+    const players = C.orderedRoster(team, g).filter((p) => !C.isOut(g, p.id));
+    const gi = ordered.findIndex((x) => x.id === g.id);
+    const past = ordered.slice(0, Math.max(0, gi)).filter((x) => x.date <= g.date);
+    const rated = players.filter((p) => ratings[p.id] && L.TRAITS.some(([k]) => L.num(ratings[p.id][k]) != null)).length;
+    const anySlow = players.some((p) => ratings[p.id] && ratings[p.id].vsSlow);
+
+    useEffect(() => {
+      const me = ++run.current;
+      setBusy(true); setProgress(0);
+      (async () => {
+        await new Promise((r) => setTimeout(r, 30));
+        const r = await L.recommend(players, ratings, { innings: g.innings, runLimit: g.runLimit === undefined ? 7 : g.runLimit, slowPitcher: g.slowPitcher },
+          { pins, rotate, protect, pastGames: past }, { onProgress: (x) => { if (run.current === me) setProgress(x); } });
+        if (run.current !== me) return;
+        setRes(r); setBusy(false);
+      })();
+    }, [rotate, protect, JSON.stringify(pins), g.slowPitcher, g.runLimit, g.innings]); // eslint-disable-line
+
+    const togglePin = (id, slot) => setPins((p) => { const n = { ...p }; if (n[id] === slot) delete n[id]; else { Object.keys(n).forEach((k) => { if (n[k] === slot) delete n[k]; }); n[id] = slot; } return n; });
+    const use = () => {
+      if (!res) return;
+      const outs = (g.battingOrder || []).filter((id) => C.isOut(g, id));
+      setGame(g.id, (x) => ({ ...x, battingOrder: [...res.order.map((o) => o.id), ...outs] }));
+      say("Batting order updated"); onClose();
+    };
+
+    const f2 = (x) => x.toFixed(1);
+    let headline = null;
+    if (res) {
+      const gain = res.runs.suggested - res.runs.current;
+      headline = gain > res.runs.noise
+        ? html`<b>+${gain.toFixed(2)} runs a game</b> over your current order (${f2(res.runs.suggested)} vs ${f2(res.runs.current)} projected).`
+        : html`<b>About the same as your current order</b> (${f2(res.runs.suggested)} vs ${f2(res.runs.current)} projected). Small differences here are noise.`;
+    }
+    const cost = res && res.runs.unconstrained != null ? res.runs.unconstrained - res.runs.suggested : 0;
+    const limit = g.runLimit === undefined ? 7 : g.runLimit;
+
+    return html`<${Sheet} title="Suggested batting order" onClose=${onClose} tall>
+      <div className="dim small" style=${{ marginBottom: 6 }}>${g.innings} innings · ${limit ? limit + "-run limit" : "no run limit"} · simulated over ${res ? res.games.toLocaleString() : "thousands of"} games. ${rated < players.length ? `${players.length - rated} kid${players.length - rated === 1 ? "" : "s"} have no ratings and count as average.` : ""}</div>
+      <div className="row" style=${{ flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
+        <${Chip} small on=${rotate} onClick=${() => setRotate(!rotate)}>${rotate ? "✓ " : ""}Rotate the bottom<//>
+        <${Chip} small on=${protect} onClick=${() => setProtect(!protect)}>${protect ? "✓ " : ""}Protect nervous hitters<//>
+        ${anySlow ? html`<${Chip} small on=${g.slowPitcher} onClick=${() => canEdit ? setGame(g.id, (x) => ({ ...x, slowPitcher: !x.slowPitcher })) : say("View only")}>${g.slowPitcher ? "✓ " : ""}Slow pitcher today<//>` : null}
+      </div>
+      ${busy ? html`<div className="panel"><div className="small" style=${{ marginBottom: 6 }}>Simulating games…</div><div className="bar"><div style=${{ width: Math.round(progress * 100) + "%" }}></div></div></div>` : null}
+      ${!busy && res ? html`
+        <div className="panel small" style=${{ lineHeight: 1.45 }}>${headline}${cost > res.runs.noise ? html` Rotation and protection cost about ${cost.toFixed(2)} runs a game.` : (rotate || protect) ? " Rotation and protection cost next to nothing." : ""}</div>
+        <div className="dim small" style=${{ margin: "8px 0 4px" }}>Tap 📌 to lock a kid into his spot and re-run.</div>
+        <div className="list">
+          ${res.order.map((o) => html`<div key=${o.id} className="srow" style=${{ alignItems: "flex-start" }}>
+            <span className="num" style=${{ marginTop: 1 }}>${o.slot + 1}</span>
+            <span style=${{ flex: 1, minWidth: 0 }}><b style=${{ fontSize: 13 }}>${o.name}</b><div className="dim small">${o.why.length ? o.why.join(" · ") : "solid middle-of-the-team bat"}</div></span>
+            <button className=${"pin" + (pins[o.id] === o.slot ? " on" : "")} onClick=${() => togglePin(o.id, o.slot)} aria-label="Lock in this spot">📌</button>
+          </div>`)}
+        </div>
+        ${res.due.length ? html`<div className="dim small" style=${{ marginTop: 8 }}>Due out of the bottom three after two straight games there: ${res.due.map((id) => (team.roster.find((p) => p.id === id) || {}).name).filter(Boolean).join(", ")}.</div>` : null}
+        <div className="row" style=${{ marginTop: 12, gap: 8 }}>
+          <${Chip} onClick=${onClose}>Keep mine<//>
+          <${Chip} kind="blue" onClick=${use} disabled=${!canEdit} style=${{ flex: 1, padding: 12 }}>Use this order<//>
+        </div>` : null}
+    <//>`;
+  }
+
+  /* ============================================================ */
+  /*  Player ratings                                               */
+  /* ============================================================ */
+  function RatingsSheet({ team, ratings, setRatings, onClose }) {
+    const [open, setOpen] = useState(null);
+    const set = (id, patch) => setRatings((r) => ({ ...r, [id]: { ...(r[id] || {}), ...patch } }));
+    return html`<${Sheet} title="Player ratings" onClose=${onClose} tall>
+      <div className="dim small" style=${{ marginBottom: 8, lineHeight: 1.45 }}>1–5 against the rest of the team; 3 is the middle. Blank counts as 3. These drive the batting order suggestion until stats come in, and keep shaping it after.</div>
+      <div className="list">
+        ${team.roster.map((p) => {
+          const r = ratings[p.id] || {};
+          const isOpen = open === p.id;
+          const summary = L.TRAITS.map(([k]) => L.num(r[k]) || "–").join(" ");
+          return html`<div key=${p.id} className="arow">
+            <button className="arow-h" style=${{ width: "100%", textAlign: "left", marginBottom: isOpen ? 6 : 0 }} onClick=${() => setOpen(isOpen ? null : p.id)}>
+              <span className="nm">${p.name}</span><span className="dim small" style=${{ letterSpacing: ".15em" }}>${summary}</span>
+            </button>
+            ${isOpen ? html`<div>
+              ${L.TRAITS.map(([k, label]) => html`<div key=${k} className="rrow"><span className="small">${label}</span>
+                <div className="seg">${[1, 2, 3, 4, 5].map((v) => html`<button key=${v} className=${"segb sm" + (L.num(r[k]) === v ? " on" : "")} onClick=${() => set(p.id, { [k]: L.num(r[k]) === v ? null : v })}>${v}</button>`)}</div>
+              </div>`)}
+              <div className="row" style=${{ flexWrap: "wrap", gap: 6, margin: "6px 0" }}>
+                <button className=${"chip sm" + (r.aggressive ? " on" : "")} onClick=${() => set(p.id, { aggressive: !r.aggressive })}>${r.aggressive ? "✓ " : ""}Aggressive runner</button>
+                <button className=${"chip sm" + (r.vsSlow ? " on" : "")} onClick=${() => set(p.id, { vsSlow: !r.vsSlow })}>${r.vsSlow ? "✓ " : ""}Struggles vs slow pitching</button>
+              </div>
+              <textarea id=${"notes-" + p.id} className="notes" rows="2" value=${r.notes || ""} onChange=${(e) => set(p.id, { notes: e.target.value })} placeholder="Notes"></textarea>
+            </div>` : null}
+          </div>`;
+        })}
+      </div>
+    <//>`;
+  }
+
+  /* ============================================================ */
   /*  Season: scores, record, sit totals                           */
   /* ============================================================ */
   function Season(ctx) {
@@ -897,7 +1027,7 @@
     </form>`;
   }
 
-  function SetupSheet({ team, S, A, setTeam, setGame, onClose }) {
+  function SetupSheet({ team, S, A, setTeam, setGame, setSheet, onClose }) {
     const [nm, setNm] = useState("");
     const rename = (id, v) => setTeam((t) => ({ ...t, roster: t.roster.map((p) => (p.id === id ? { ...p, name: v.toUpperCase() } : p)) }));
     const remove = (id) => setTeam((t) => {
@@ -926,6 +1056,7 @@
         <div className="row"><input value=${nm} onChange=${(e) => setNm(e.target.value)} placeholder="Add player" style=${{ flex: 1 }} /><button className="chip sm green" onClick=${add}>Add</button></div>
       </div>
       <div className="dim small" style=${{ marginTop: 8 }}>Positions each kid can play are set on the Depth tab.</div>
+      <${Chip} onClick=${() => setSheet("ratings")} style=${{ width: "100%", marginTop: 12, padding: 11 }}>Player ratings (for batting order)<//>
     <//>`;
   }
 
