@@ -1,0 +1,69 @@
+# Crusaders Dugout Manager
+
+Lineup, inning plan, depth chart, schedule and W-L record for the Crusaders.
+Runs as a web app from GitHub Pages; the shared lineup lives in Supabase.
+
+## One-time setup
+
+### 1. Database (Supabase)
+
+1. Open your project → **SQL Editor** → **New query**.
+2. Paste all of `setup.sql`.
+3. In the last lines, replace `you@example.com` and `headcoach@example.com`
+   with the two coaches' emails. Keep the quotes.
+4. Press **Run**. You should see "Success. No rows returned."
+
+### 2. Coach accounts
+
+For each coach: **Authentication → Users → Add user → Create new user**.
+Enter the email (the same one as in step 1.3) and a password, and tick
+**Auto Confirm User**. Send the head coach his password by text; he can
+change it in the app under Setup.
+
+Then **Authentication → Sign In / Providers → Email** and turn off
+**Allow new users to sign up**. Nobody else can make an account, and the
+database already refuses changes from anyone not on the editors list.
+
+### 3. Website (GitHub Pages)
+
+1. In your `crusaders-dugout` repository: **Add file → Upload files**.
+   Drop in every file from this folder (not the folder itself) and
+   **Commit changes**.
+2. **Settings → Pages**. Under Build and deployment pick **Deploy from a branch**,
+   branch **main**, folder **/ (root)**, **Save**.
+3. Wait a minute. The address shows at the top of that page:
+   `https://YOUR-USERNAME.github.io/crusaders-dugout/`
+
+### 4. On each phone
+
+1. Open the address in **Safari** (Chrome on Android).
+2. Share → **Add to Home Screen**. The Cru crest becomes the icon.
+3. Open it **from the home screen**, tap **Setup**, sign in.
+   An iPhone keeps the home-screen app signed in separately from Safari,
+   so sign in from the icon.
+4. First time only, on one phone: tap **Create the Crusaders roster**.
+
+## Good to know
+
+- **Free Supabase projects sleep after a week with no use.** Your data stays.
+  Open supabase.com, pick the project, press **Restore**. Do this before the
+  first practice of a season.
+- **Adding an editor:** run this in the SQL Editor, then add the user as in step 2:
+  `insert into public.editors (email) values ('new@email.com');`
+- **Forgot password:** Authentication → Users → the user → set a new one.
+- **Changing the app:** upload the changed file over the old one in GitHub.
+  Phones pick it up the next time they open it with signal.
+- With no signal the app still opens with the last lineup it saw, but changes
+  won't save until you're back online.
+
+## Files
+
+| File | What it is |
+| --- | --- |
+| `index.html` | The page and its styles |
+| `app.js` | Screens: Dugout, Plan, Batting, Depth, Schedule, Season |
+| `logic.js` | Lineup rules: one kid per spot, next guy up, fair bench, record |
+| `config.js` | Your Supabase address and public key |
+| `logo.js`, `*.png` | Crest and home-screen icons |
+| `manifest.webmanifest`, `sw.js` | Make it install and open offline |
+| `setup.sql` | Database tables and the editor lock |

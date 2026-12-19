@@ -1,0 +1,395 @@
+/* Crusaders Dugout Manager — pure game logic. No DOM, no React.
+   Loaded by the page as a plain script (window.CRU) and by tests via require(). */
+(function (root) {
+  "use strict";
+
+  const BENCH = "BENCH";
+  const INFIELD = ["P", "C", "1ST", "2ND", "3RD", "SS"];
+  const OUTFIELD = ["LF", "CF", "RF"];
+  const POSITIONS = [...INFIELD, ...OUTFIELD];
+  const OUT_REASONS = ["Can't make it", "Injured", "Sick", "Suspended"];
+  const DEFAULT_CODE = "GODGIVEN";
+
+  const DEFAULT_NAMES = [
+    "JACK VU", "GRAYSON", "DOMINIC", "BECKETT", "RYDER", "ZANDER",
+    "ALEX", "RILEY", "ROWAN", "EASTON", "AUGUST",
+  ];
+
+  const uid = () => Math.random().toString(36).slice(2, 10);
+  const todayISO = () => {
+    const d = new Date();
+    const z = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
+  };
+  const addDays = (iso, n) => {
+    const d = new Date(iso + "T12:00:00");
+    d.setDate(d.getDate() + n);
+    const z = (k) => String(k).padStart(2, "0");
+    return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
+  };
+  const pretty = (iso) => {
+    if (!iso) return "";
+    const [, m, d] = iso.split("-");
+    return `${Number(m)}/${Number(d)}`;
+  };
+
+  const posKind = (p) => (!p || p === BENCH ? "bench" : INFIELD.includes(p) ? "infield" : "outfield");
+
+  /* ------------------------------------------------------------ */
+  /*  Builders                                                     */
+  /* ------------------------------------------------------------ */
+  function makeGame(o) {
+    o = o || {};
+    return {
+      id: o.id || uid(),
+      opponent: o.opponent || "",
+      date: o.date || todayISO(),
+      innings: o.innings || 4,
+      plan: o.plan || {},              // { playerId: [pos per inning] }
+      battingOrder: o.battingOrder || [],
+      out: o.out || {},                // { playerId: reason }
+      inning: o.inning || 0,
+      status: o.status || "planned",   // planned | final
+      us: o.us == null ? null : o.us,
+      them: o.them == null ? null : o.them,
+    };
+  }
+
+  function defaultDepth(roster) {
+    const d = {};
+    POSITIONS.forEach((pos) => (d[pos] = roster.map((p) => p.id)));
+    return d;
+  }
+
+  function makeTeam(o) {
+    o = o || {};
+    const roster = o.roster || DEFAULT_NAMES.map((name) => ({ id: uid(), name }));
+    return {
+      name: o.name || "CRUSADERS",
+      editCode: o.editCode || DEFAULT_CODE,
+      roster,
+      depth: o.depth || defaultDepth(roster),
+      order: o.order || [],            // schedule order of game ids
+      activeId: o.activeId || null,
+    };
+  }
+
+  /* fill gaps a partial or older document may have */
+  function normalizeTeam(t) {
+    if (!t || typeof t !== "object") return null;
+    const roster = Array.isArray(t.roster) ? t.roster.filter((p) => p && p.id && p.name) : [];
+    const depth = {};
+    POSITIONS.forEach((pos) => {
+      const list = (t.depth && Array.isArray(t.depth[pos])) ? t.depth[pos] : roster.map((p) => p.id);
+      depth[pos] = list.filter((id) => roster.some((p) => p.id === id));
+    });
+    return {
+      name: t.name || "CRUSADERS",
+      editCode: t.editCode || DEFAULT_CODE,
+      roster,
+      depth,
+      order: Array.isArray(t.order) ? t.order : [],
+      activeId: t.activeId || null,
+    };
+  }
+  function normalizeGame(g) {
+    if (!g || !g.id) return null;
+    return makeGame({ ...g, plan: g.plan || {}, out: g.out || {}, battingOrder: g.battingOrder || [] });
+  }
+
+  /* ------------------------------------------------------------ */
+  /*  Eligibility and depth                                        */
+  /* ------------------------------------------------------------ */
+  const canPlay = (team, pid, pos) => pos === BENCH || (team.depth[pos] || []).includes(pid);
+  const depthRank = (team, pid, pos) => {
+    const i = (team.depth[pos] || []).indexOf(pid);
+    return i < 0 ? 999 : i;
+  };
+  const isOut = (gm, pid) => !!(gm.out && gm.out[pid]);
+  const available = (team, gm) => team.roster.filter((p) => !isOut(gm, p.id));
+  const posOf = (gm, pid, inn) => ((gm.plan || {})[pid] || [])[inn] || "";
+  const benchIn = (gm, pid) =>
+    ((gm.plan || {})[pid] || []).slice(0, gm.innings).filter((x) => x === BENCH).length;
+  const nameOf = (team, pid) => ((team.roster.find((p) => p.id === pid) || {}).name) || "";
+
+  const clonePlan = (plan) => {
+    const out = {};
+    Object.keys(plan || {}).forEach((k) => (out[k] = (plan[k] || []).slice()));
+    return out;
+  };
+
+  /* ------------------------------------------------------------ */
+  /*  The net: one kid per position, out kids on the bench          */
+  /* ------------------------------------------------------------ */
+  function enforceUniqueGame(team, gm) {
+    const plan = clonePlan(gm.plan);
+    const here = available(team, gm);
+    for (let i = 0; i < gm.innings; i++) {
+      const held = {};
+      here.forEach((p) => {
+        const pos = (plan[p.id] || [])[i];
+        if (!pos || pos === BENCH) return;
+        if (!held[pos]) { held[pos] = p.id; return; }
+        const taken = (q) => here.some((x) => (plan[x.id] || [])[i] === q);
+        const open = POSITIONS.filter((q) => !taken(q));
+        if (!plan[p.id]) plan[p.id] = [];
+        plan[p.id][i] = open.find((q) => canPlay(team, p.id, q)) || open[0] || BENCH;
+      });
+      team.roster.forEach((p) => {
+        if (isOut(gm, p.id) && plan[p.id] && plan[p.id][i] && plan[p.id][i] !== BENCH) plan[p.id][i] = BENCH;
+      });
+    }
+    return { ...gm, plan };
+  }
+  const enforceUnique = (team, games) => games.map((g) => enforceUniqueGame(team, g));
+
+  /* ------------------------------------------------------------ */
+  /*  Moves                                                        */
+  /* ------------------------------------------------------------ */
+  /* put pid at pos for inning inn (and later innings when carry); whoever held
+     that spot in each inning takes the spot pid vacated there */
+  function setPosIn(team, gm, pid, inn, pos, carry) {
+    const plan = clonePlan(gm.plan);
+    if (!plan[pid]) plan[pid] = [];
+    const here = available(team, gm).map((p) => p.id);
+    const last = carry ? gm.innings - 1 : inn;
+    for (let i = inn; i <= last; i++) {
+      const vacated = plan[pid][i];
+      if (pos !== BENCH) {
+        const holder = here.find((q) => q !== pid && (plan[q] || [])[i] === pos);
+        if (holder) { if (!plan[holder]) plan[holder] = []; plan[holder][i] = vacated || BENCH; }
+      }
+      plan[pid][i] = pos;
+    }
+    return enforceUniqueGame(team, { ...gm, plan });
+  }
+
+  function copyInning(gm, from, to) {
+    const plan = clonePlan(gm.plan);
+    Object.keys(plan).forEach((k) => (plan[k][to] = plan[k][from]));
+    return { ...gm, plan };
+  }
+  function copyForward(gm, from) {
+    const plan = clonePlan(gm.plan);
+    Object.keys(plan).forEach((k) => { for (let t = from + 1; t < gm.innings; t++) plan[k][t] = plan[k][from]; });
+    return { ...gm, plan };
+  }
+  function addInningCopy(gm) {
+    const i = gm.innings;
+    const plan = clonePlan(gm.plan);
+    Object.keys(plan).forEach((k) => (plan[k][i] = plan[k][i - 1]));
+    return { ...gm, plan, innings: i + 1 };
+  }
+  function dropInning(gm) {
+    if (gm.innings <= 1) return gm;
+    const n = gm.innings - 1;
+    const plan = clonePlan(gm.plan);
+    Object.keys(plan).forEach((k) => (plan[k] = plan[k].slice(0, n)));
+    return { ...gm, plan, innings: n, inning: Math.min(gm.inning, n - 1) };
+  }
+
+  /* ------------------------------------------------------------ */
+  /*  Auto-fill: fair bench, depth-ordered field                   */
+  /* ------------------------------------------------------------ */
+  function fillInning(team, gm, inn, seed) {
+    const list = available(team, gm);
+    const plan = clonePlan(gm.plan);
+    const prior = {};
+    list.forEach((p) => {
+      prior[p.id] = (seed && seed[p.id]) || 0;
+      for (let i = 0; i < inn; i++) if ((plan[p.id] || [])[i] === BENCH) prior[p.id] += 1;
+    });
+    const benchNeeded = Math.max(0, list.length - POSITIONS.length);
+    const byBench = [...list].sort((a, b) => prior[b.id] - prior[a.id]);
+    const sitters = byBench.slice(byBench.length - benchNeeded).map((p) => p.id);
+    const fielders = list.filter((p) => !sitters.includes(p.id));
+
+    const order = [...POSITIONS].sort(
+      (a, b) => fielders.filter((p) => canPlay(team, p.id, a)).length - fielders.filter((p) => canPlay(team, p.id, b)).length
+    );
+    const used = new Set();
+    order.forEach((pos) => {
+      const timesHere = (p) => { let n = 0; for (let i = 0; i < inn; i++) if ((plan[p.id] || [])[i] === pos) n += 1; return n; };
+      const pick = fielders
+        .filter((p) => !used.has(p.id) && canPlay(team, p.id, pos))
+        .sort((a, b) => timesHere(a) - timesHere(b) || depthRank(team, a.id, pos) - depthRank(team, b.id, pos))[0];
+      if (pick) { used.add(pick.id); if (!plan[pick.id]) plan[pick.id] = []; plan[pick.id][inn] = pos; }
+    });
+    list.forEach((p) => { if (!used.has(p.id)) { if (!plan[p.id]) plan[p.id] = []; plan[p.id][inn] = BENCH; } });
+    return { ...gm, plan };
+  }
+  function autoRotate(team, gm, seed) {
+    let next = { ...gm, plan: {} };
+    team.roster.forEach((p) => (next.plan[p.id] = []));
+    for (let i = 0; i < gm.innings; i++) next = fillInning(team, next, i, seed);
+    return enforceUniqueGame(team, next);
+  }
+  const addInning = (team, gm) => fillInning(team, { ...gm, innings: gm.innings + 1 }, gm.innings);
+
+  /* ------------------------------------------------------------ */
+  /*  Next guy up                                                  */
+  /* ------------------------------------------------------------ */
+  /* candidates for pos in inning inn, best first: on the bench beats in the
+     field, then depth order. Each carries where he is now. */
+  function candidates(team, gm, inn, pos) {
+    return available(team, gm)
+      .filter((p) => canPlay(team, p.id, pos))
+      .map((p) => {
+        const cur = posOf(gm, p.id, inn);
+        return { id: p.id, name: p.name, cur, free: !cur || cur === BENCH, rank: depthRank(team, p.id, pos) };
+      })
+      .filter((c) => c.cur !== pos)
+      .sort((a, b) => (a.free === b.free ? a.rank - b.rank : a.free ? -1 : 1));
+  }
+  function nextUp(team, gm, inn, pos) {
+    return candidates(team, gm, inn, pos)[0] || null;
+  }
+
+  /* cover an open spot in inning inn with the next guy up. Prefers someone on
+     the bench; otherwise pulls the top depth-chart man off his position and
+     covers the hole he leaves the same way, a few links deep. Returns the new
+     game and the chain of moves made, e.g. ["ZANDER P→C", "AUGUST BENCH→P"]. */
+  function coverSpot(team, gm, inn, pos, exclude, depth) {
+    exclude = exclude || [];
+    depth = depth == null ? 3 : depth;
+    const moves = [];
+    if (depth <= 0) return { gm, moves };
+    const list = candidates(team, gm, inn, pos).filter((c) => !exclude.includes(c.id));
+    const c = list.find((x) => x.free) || list[0];
+    if (!c) return { gm, moves };
+    const plan = clonePlan(gm.plan);
+    if (!plan[c.id]) plan[c.id] = [];
+    const from = plan[c.id][inn];
+    plan[c.id][inn] = pos;
+    let next = { ...gm, plan };
+    moves.push(`${c.name} ${from && from !== BENCH ? from : "bench"}→${pos}`);
+    if (from && from !== BENCH) {
+      const r = coverSpot(team, next, inn, from, [...exclude, c.id], depth - 1);
+      next = r.gm; moves.push(...r.moves);
+    }
+    return { gm: next, moves };
+  }
+
+  /* ------------------------------------------------------------ */
+  /*  Availability                                                 */
+  /* ------------------------------------------------------------ */
+  /* mark pid out (reason) or back in (null). Out: bench him and cover each
+     spot he held with the next guy up for that position. */
+  function setOutIn(team, gm, pid, reason) {
+    const out = { ...(gm.out || {}) };
+    if (reason) out[pid] = reason; else delete out[pid];
+    if (!reason) return { ...gm, out };
+    let next = { ...gm, out, plan: clonePlan(gm.plan) };
+    for (let i = 0; i < gm.innings; i++) {
+      const vacated = (next.plan[pid] || [])[i];
+      if (next.plan[pid]) next.plan[pid][i] = BENCH;
+      if (!vacated || vacated === BENCH) continue;
+      next = coverSpot(team, next, i, vacated, [pid]).gm;
+    }
+    return enforceUniqueGame(team, next);
+  }
+
+  /* he showed up: clear the flag, sit him for innings already played, and
+     work him in from inning fromInn on */
+  function bringInTo(team, gm, pid, fromInn) {
+    const out = { ...(gm.out || {}) };
+    delete out[pid];
+    let next = { ...gm, out, plan: clonePlan(gm.plan) };
+    if (!next.battingOrder.includes(pid)) next.battingOrder = [...next.battingOrder, pid];
+    if (!next.plan[pid]) next.plan[pid] = [];
+    for (let i = 0; i < fromInn; i++) next.plan[pid][i] = next.plan[pid][i] || BENCH;
+    for (let i = fromInn; i < next.innings; i++) next = fillInning(team, next, i);
+    return enforceUniqueGame(team, next);
+  }
+
+  /* ------------------------------------------------------------ */
+  /*  Reports                                                      */
+  /* ------------------------------------------------------------ */
+  function inningAudit(team, gm, inn) {
+    const taken = {};
+    const here = available(team, gm);
+    here.forEach((p) => { const pos = posOf(gm, p.id, inn); if (pos && pos !== BENCH) (taken[pos] = taken[pos] || []).push(p); });
+    const dupes = Object.entries(taken).filter(([, v]) => v.length > 1);
+    const empty = POSITIONS.filter((p) => !taken[p]);
+    const unset = here.filter((p) => !posOf(gm, p.id, inn));
+    const illegal = [];
+    Object.entries(taken).forEach(([pos, ps]) => ps.forEach((p) => { if (!canPlay(team, p.id, pos)) illegal.push(`${p.name} isn't on the ${pos} depth chart`); }));
+    return { dupes, empty, unset, illegal, ok: !dupes.length && !empty.length && !unset.length && !illegal.length };
+  }
+  function gameStatus(team, gm) {
+    let holes = 0, unset = 0;
+    const here = available(team, gm);
+    for (let i = 0; i < gm.innings; i++) {
+      const taken = {};
+      here.forEach((p) => { const pos = posOf(gm, p.id, i); if (pos && pos !== BENCH) taken[pos] = true; if (!pos) unset += 1; });
+      holes += POSITIONS.filter((q) => !taken[q]).length;
+    }
+    return { holes, unset, ready: holes === 0 && unset === 0, playing: here.length };
+  }
+  function seasonBenchSeed(team, games, exceptId) {
+    const seed = {};
+    team.roster.forEach((p) => (seed[p.id] = 0));
+    games.forEach((g) => {
+      if (g.status !== "final" || g.id === exceptId) return;
+      team.roster.forEach((p) => (seed[p.id] += benchIn(g, p.id)));
+    });
+    return seed;
+  }
+
+  const resultOf = (gm) => {
+    if (gm.status !== "final" || gm.us == null || gm.them == null) return null;
+    return gm.us > gm.them ? "W" : gm.us < gm.them ? "L" : "T";
+  };
+  function record(games) {
+    const r = { w: 0, l: 0, t: 0, rf: 0, ra: 0 };
+    games.forEach((g) => {
+      const x = resultOf(g);
+      if (!x) return;
+      if (x === "W") r.w += 1; else if (x === "L") r.l += 1; else r.t += 1;
+      r.rf += Number(g.us) || 0; r.ra += Number(g.them) || 0;
+    });
+    return r;
+  }
+
+  function moveInList(arr, from, to) {
+    const a = arr.slice();
+    if (from < 0 || from >= a.length || to < 0 || to >= a.length || from === to) return a;
+    const [x] = a.splice(from, 1);
+    a.splice(to, 0, x);
+    return a;
+  }
+
+  function lineupText(team, gm) {
+    const order = gm.battingOrder.filter((id) => !isOut(gm, id) && team.roster.some((p) => p.id === id));
+    const L = [];
+    L.push(`${team.name}${gm.opponent ? ` vs ${gm.opponent}` : ""} — ${pretty(gm.date)}`);
+    L.push("", "BATTING");
+    order.forEach((id, i) => L.push(`${i + 1}. ${nameOf(team, id)} — ${posOf(gm, id, 0) || "—"}`));
+    L.push("", "BY INNING");
+    order.forEach((id) => L.push(`${nameOf(team, id)}: ${[...Array(gm.innings).keys()].map((i) => posOf(gm, id, i) || "—").join(" / ")}`));
+    const out = Object.entries(gm.out || {}).map(([id, r]) => `${nameOf(team, id)} (${r})`);
+    if (out.length) L.push("", `Out: ${out.join(", ")}`);
+    return L.join("\n");
+  }
+
+  /* players in batting order, then anyone missing from it */
+  function orderedRoster(team, gm) {
+    const seen = new Set();
+    const out = [];
+    (gm.battingOrder || []).forEach((id) => { const p = team.roster.find((x) => x.id === id); if (p && !seen.has(id)) { seen.add(id); out.push(p); } });
+    team.roster.forEach((p) => { if (!seen.has(p.id)) out.push(p); });
+    return out;
+  }
+
+  const api = {
+    BENCH, INFIELD, OUTFIELD, POSITIONS, OUT_REASONS, DEFAULT_CODE, DEFAULT_NAMES,
+    uid, todayISO, addDays, pretty, posKind,
+    makeGame, makeTeam, defaultDepth, normalizeTeam, normalizeGame,
+    canPlay, depthRank, isOut, available, posOf, benchIn, nameOf,
+    enforceUnique, enforceUniqueGame, setPosIn, copyInning, copyForward, addInningCopy, dropInning,
+    fillInning, autoRotate, addInning, candidates, nextUp, coverSpot, setOutIn, bringInTo,
+    inningAudit, gameStatus, seasonBenchSeed, resultOf, record, moveInList, lineupText, orderedRoster,
+  };
+  root.CRU = api;
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+})(typeof self !== "undefined" ? self : globalThis);

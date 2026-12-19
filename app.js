@@ -1,0 +1,819 @@
+/* Crusaders Dugout Manager — UI. React 18 + htm (no build step). Logic lives in logic.js (window.CRU). */
+(function () {
+  "use strict";
+  const { useState, useEffect, useRef, useMemo, useCallback } = React;
+  const html = htm.bind(React.createElement);
+  const C = window.CRU;
+  const { BENCH, POSITIONS, OUT_REASONS } = C;
+
+  const LS = { tab: "cru:tab", view: "cru:view" };
+  const ls = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+  };
+
+  /* ============================================================ */
+  /*  Shared storage (Supabase: one "docs" table, live updates)    */
+  /* ============================================================ */
+  const CFG = window.CRU_CONFIG || {};
+  const sb = window.supabase && CFG.url && CFG.key
+    ? window.supabase.createClient(CFG.url, CFG.key, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false } })
+    : null;
+  const CACHE = "cru:cache:v1";
+
+  function splitDocs(rows) {
+    let team = null; const games = [];
+    rows.forEach((r) => {
+      if (r.path === "meta/team") team = C.normalizeTeam(r.data);
+      else if (r.path.startsWith("games/")) { const g = C.normalizeGame(r.data); if (g) games.push(g); }
+    });
+    return { team, games };
+  }
+
+  function useSync(auth) {
+    const cached = (() => { try { return JSON.parse(localStorage.getItem(CACHE) || "null"); } catch (e) { return null; } })();
+    const [phase, setPhase] = useState(sb ? (cached ? "cached" : "loading") : "nodb");
+    const [writeBlocked, setWriteBlocked] = useState(false);
+    const [team, setTeamRaw] = useState(cached ? C.normalizeTeam(cached.team) : null);
+    const [games, setGamesRaw] = useState(cached ? (cached.games || []).map(C.normalizeGame).filter(Boolean) : null);
+    const [lastSync, setLastSync] = useState(null);
+    const pending = useRef({});
+    const timers = useRef({});
+    const inflight = useRef({});
+    const teamRef = useRef(null); const gamesRef = useRef(null);
+    teamRef.current = team; gamesRef.current = games;
+
+    // keep a copy on the phone so the lineup opens with no signal
+    useEffect(() => {
+      if (!team && !games) return;
+      try { localStorage.setItem(CACHE, JSON.stringify({ team, games })); } catch (e) {}
+    }, [team, games]);
+
+    const loadAll = useCallback(async () => {
+      if (!sb) return;
+      const { data, error } = await sb.from("docs").select("path,data");
+      if (error) { console.warn("load", error); setPhase((p) => (p === "loading" ? "slow" : p)); return; }
+      const { team: t, games: gs } = splitDocs(data || []);
+      setTeamRaw(pending.current["meta/team"] || t);
+      const merged = gs.map((g) => pending.current["games/" + g.id] || g);
+      Object.keys(pending.current).forEach((k) => {
+        const v = pending.current[k];
+        if (k.startsWith("games/") && v !== "__delete__" && !merged.some((g) => "games/" + g.id === k)) merged.push(v);
+      });
+      setGamesRaw(merged.filter((g) => pending.current["games/" + g.id] !== "__delete__"));
+      setPhase("live"); setLastSync(Date.now());
+    }, []);
+
+    useEffect(() => {
+      if (!sb) return;
+      let alive = true;
+      const slow = setTimeout(() => { if (alive) setPhase((p) => (p === "loading" ? "slow" : p)); }, 10000);
+      loadAll().then(() => clearTimeout(slow));
+      const ch = sb.channel("docs-live")
+        .on("postgres_changes", { event: "*", schema: "public", table: "docs" }, (msg) => {
+          const path = (msg.new && msg.new.path) || (msg.old && msg.old.path);
+          if (!path || pending.current[path]) return;
+          setLastSync(Date.now());
+          if (msg.eventType === "DELETE") {
+            if (path.startsWith("games/")) setGamesRaw((gs) => (gs || []).filter((g) => "games/" + g.id !== path));
+            return;
+          }
+          if (path === "meta/team") setTeamRaw(C.normalizeTeam(msg.new.data));
+          else if (path.startsWith("games/")) {
+            const g = C.normalizeGame(msg.new.data); if (!g) return;
+            setGamesRaw((gs) => { const list = gs || []; return list.some((x) => x.id === g.id) ? list.map((x) => (x.id === g.id ? g : x)) : [...list, g]; });
+          }
+        })
+        .subscribe((status) => { if (status === "SUBSCRIBED") loadAll(); });
+      // a phone that slept may have missed changes: catch up when it wakes
+      const wake = () => { if (document.visibilityState === "visible") loadAll(); };
+      document.addEventListener("visibilitychange", wake);
+      window.addEventListener("online", loadAll);
+      return () => { alive = false; clearTimeout(slow); sb.removeChannel(ch); document.removeEventListener("visibilitychange", wake); window.removeEventListener("online", loadAll); };
+    }, [loadAll]);
+
+    const flush = useCallback((path) => {
+      if (!sb) return;
+      const data = pending.current[path];
+      const prev = inflight.current[path] || Promise.resolve();
+      inflight.current[path] = prev.then(async () => {
+        const res = data === "__delete__"
+          ? await sb.from("docs").delete().eq("path", path)
+          : await sb.from("docs").upsert({ path, data, updated_at: new Date().toISOString(), updated_by: auth.emailRef.current || null });
+        if (pending.current[path] === data) delete pending.current[path];
+        if (res.error) {
+          console.warn("write failed", path, res.error);
+          const m = String(res.error.message || "") + " " + String(res.error.code || "");
+          setWriteBlocked(/row-level|permission|42501|JWT|401|403/i.test(m) ? "locked" : "offline");
+          loadAll();
+        } else { setWriteBlocked(false); setLastSync(Date.now()); }
+      });
+    }, [auth.emailRef, loadAll]);
+
+    const queue = useCallback((path, data) => {
+      pending.current[path] = data;
+      clearTimeout(timers.current[path]);
+      timers.current[path] = setTimeout(() => flush(path), 350);
+    }, [flush]);
+
+    const setTeam = useCallback((fn) => {
+      const next = typeof fn === "function" ? fn(teamRef.current) : fn;
+      if (!next) return;
+      setTeamRaw(next); queue("meta/team", next);
+    }, [queue]);
+
+    const setGame = useCallback((id, fn) => {
+      const cur = (gamesRef.current || []).find((g) => g.id === id);
+      if (!cur) return;
+      let next = typeof fn === "function" ? fn(cur) : fn;
+      if (teamRef.current) next = C.enforceUniqueGame(teamRef.current, next);
+      setGamesRaw((gs) => gs.map((g) => (g.id === id ? next : g)));
+      queue("games/" + id, next);
+    }, [queue]);
+
+    const addGameDoc = useCallback((gm) => {
+      const next = teamRef.current ? C.enforceUniqueGame(teamRef.current, gm) : gm;
+      setGamesRaw((gs) => [...(gs || []), next]);
+      queue("games/" + gm.id, next);
+    }, [queue]);
+
+    const deleteGameDoc = useCallback((id) => {
+      setGamesRaw((gs) => gs.filter((g) => g.id !== id));
+      queue("games/" + id, "__delete__");
+    }, [queue]);
+
+    return { phase, writeBlocked, team, games, lastSync, setTeam, setGame, addGameDoc, deleteGameDoc, reload: loadAll };
+  }
+
+  /* ============================================================ */
+  /*  Sign-in: email + password, checked against the editors list  */
+  /* ============================================================ */
+  function useAuth() {
+    const [email, setEmail] = useState(null);
+    const [isEditor, setIsEditor] = useState(false);
+    const [ready, setReady] = useState(!sb);
+    const emailRef = useRef(null);
+
+    const check = useCallback(async (session) => {
+      const e = session && session.user ? session.user.email : null;
+      setEmail(e); emailRef.current = e;
+      if (!e) { setIsEditor(false); setReady(true); return; }
+      const { data, error } = await sb.rpc("is_editor");
+      setIsEditor(!error && data === true);
+      setReady(true);
+    }, []);
+
+    useEffect(() => {
+      if (!sb) return;
+      sb.auth.getSession().then(({ data }) => check(data.session));
+      const { data: sub } = sb.auth.onAuthStateChange((_ev, session) => { setTimeout(() => check(session), 0); });
+      return () => sub.subscription.unsubscribe();
+    }, [check]);
+
+    const signIn = async (addr, pw) => {
+      const { error } = await sb.auth.signInWithPassword({ email: addr.trim(), password: pw });
+      return error ? (/invalid/i.test(error.message || "") ? "Email or password doesn't match." : error.message) : null;
+    };
+    const changePassword = async (pw) => {
+      const { error } = await sb.auth.updateUser({ password: pw });
+      return error ? error.message : null;
+    };
+    const signOut = async () => { await sb.auth.signOut(); };
+    return { email, isEditor, ready, emailRef, signIn, changePassword, signOut };
+  }
+
+  /* ============================================================ */
+  /*  Pointer drag (works on touch; tap still taps)                */
+  /* ============================================================ */
+  function useDrag(onDrop) {
+    const [drag, setDrag] = useState(null);
+    const st = useRef(null);
+    const bind = (key, label, onTap) => ({
+      onPointerDown: (e) => {
+        if (e.button != null && e.button !== 0) return;
+        st.current = { key, label, x0: e.clientX, y0: e.clientY, moved: false, id: e.pointerId, el: e.currentTarget };
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {}
+      },
+      onPointerMove: (e) => {
+        const s = st.current; if (!s || s.id !== e.pointerId) return;
+        if (!s.moved && Math.hypot(e.clientX - s.x0, e.clientY - s.y0) < 7) return;
+        s.moved = true;
+        const el = document.elementFromPoint(e.clientX, e.clientY);
+        const t = el && el.closest("[data-drop]");
+        setDrag({ key: s.key, label: s.label, x: e.clientX, y: e.clientY, over: t ? t.getAttribute("data-drop") : null });
+      },
+      onPointerUp: (e) => {
+        const s = st.current; if (!s || s.id !== e.pointerId) return;
+        st.current = null;
+        if (!s.moved) { setDrag(null); if (onTap) onTap(); return; }
+        const el = document.elementFromPoint(e.clientX, e.clientY);
+        const t = el && el.closest("[data-drop]");
+        const to = t ? t.getAttribute("data-drop") : null;
+        setDrag(null);
+        if (to && to !== s.key) onDrop(s.key, to);
+      },
+      onPointerCancel: () => { st.current = null; setDrag(null); },
+          });
+    const ghost = drag ? html`<div className="ghost" style=${{ left: drag.x, top: drag.y }}>${drag.label}</div>` : null;
+    return { drag, bind, ghost };
+  }
+
+  /* ============================================================ */
+  /*  Small pieces                                                 */
+  /* ============================================================ */
+  const Chip = ({ kind, on, onClick, children, small, style, disabled }) =>
+    html`<button className=${"chip " + (kind || "") + (on ? " on" : "") + (small ? " sm" : "")} style=${style} onClick=${onClick} disabled=${disabled}>${children}</button>`;
+
+  const Pos = ({ pos, small, style }) =>
+    html`<span className=${"pos " + C.posKind(pos) + (small ? " sm" : "")} style=${style}>${pos || "—"}</span>`;
+
+  function Sheet({ title, onClose, children, tall }) {
+    return html`<div className="scrim" onClick=${onClose}>
+      <div className=${"sheet" + (tall ? " tall" : "")} onClick=${(e) => e.stopPropagation()}>
+        <div className="sheet-h"><div className="sheet-t">${title}</div><button className="chip ghostb" onClick=${onClose}>Done</button></div>
+        <div className="sheet-b">${children}</div>
+      </div></div>`;
+  }
+
+  const Field = ({ label, children }) => html`<label className="field"><span>${label}</span>${children}</label>`;
+
+  /* ============================================================ */
+  /*  App                                                          */
+  /* ============================================================ */
+  function App() {
+    const A = useAuth();
+    const S = useSync(A);
+    const { team, games } = S;
+    const [tab, setTabRaw] = useState(ls.get(LS.tab) || "game");
+    const [view, setViewRaw] = useState(ls.get(LS.view) || "field");
+    const setTab = (t) => { setTabRaw(t); ls.set(LS.tab, t); };
+    const setView = (v) => { setViewRaw(v); ls.set(LS.view, v); };
+    const [note, setNote] = useState("");
+    const [sheet, setSheet] = useState(null);
+    const noteT = useRef(null);
+
+
+    const say = (m, ms) => { setNote(m); clearTimeout(noteT.current); noteT.current = setTimeout(() => setNote(""), ms || 1800); };
+    const canEdit = A.isEditor;
+    const guard = (fn) => (...a) => {
+      if (!A.email) { say("View only — sign in from Setup to make changes", 2400); return; }
+      if (!A.isEditor) { say("View only — this email isn't on the editors list", 2600); return; }
+      return fn(...a);
+    };
+    useEffect(() => {
+      if (S.writeBlocked === "locked") say("Change didn't save — the database says you're not an editor", 3500);
+      else if (S.writeBlocked === "offline") say("Change didn't save — check your signal", 3000);
+    }, [S.writeBlocked]); // eslint-disable-line
+
+    const ordered = useMemo(() => {
+      if (!team || !games) return [];
+      const byId = Object.fromEntries(games.map((g) => [g.id, g]));
+      const out = team.order.map((id) => byId[id]).filter(Boolean);
+      games.forEach((g) => { if (!team.order.includes(g.id)) out.push(g); });
+      return out;
+    }, [team, games]);
+
+    const g = useMemo(() => {
+      if (!team || !ordered.length) return null;
+      return ordered.find((x) => x.id === team.activeId) || ordered.find((x) => x.status !== "final") || ordered[0];
+    }, [team, ordered]);
+
+    /* ---- actions ---- */
+    const setGame = guard((id, fn) => S.setGame(id, fn));
+    const setTeam = guard((fn) => S.setTeam(fn));
+    const setActive = guard((id) => S.setTeam((t) => ({ ...t, activeId: id })));
+
+    const addGame = guard((o) => {
+      const src = o.copyFrom ? games.find((x) => x.id === o.copyFrom) : null;
+      const gm = C.makeGame({
+        opponent: o.opponent || "",
+        date: o.date || (g ? C.addDays(g.date, 7) : C.todayISO()),
+        innings: o.innings || (src ? src.innings : g ? g.innings : 4),
+        battingOrder: src ? src.battingOrder.slice() : g ? g.battingOrder.slice() : team.roster.map((p) => p.id),
+        plan: src ? JSON.parse(JSON.stringify(src.plan)) : {},
+        out: src ? { ...src.out } : {},
+      });
+      S.addGameDoc(gm);
+      S.setTeam((t) => ({ ...t, order: [...t.order.filter((x) => x !== gm.id), gm.id], activeId: o.activate === false ? t.activeId : gm.id }));
+      return gm.id;
+    });
+    const removeGame = guard((id) => {
+      if (games.length <= 1) return say("Keep at least one game");
+      S.deleteGameDoc(id);
+      S.setTeam((t) => {
+        const order = t.order.filter((x) => x !== id);
+        const rest = ordered.filter((x) => x.id !== id);
+        return { ...t, order, activeId: t.activeId === id ? (rest[0] ? rest[0].id : null) : t.activeId };
+      });
+    });
+    const moveGame = guard((id, dir) => S.setTeam((t) => {
+      const ids = ordered.map((x) => x.id);
+      const i = ids.indexOf(id);
+      return { ...t, order: C.moveInList(ids, i, i + dir) };
+    }));
+
+
+    const ctx = { S, A, team, games, ordered, g, canEdit, setGame, setTeam, setActive, addGame, removeGame, moveGame, say, setSheet, view, setView };
+
+    /* ---- screens that replace the app ---- */
+    let body;
+    if (S.phase === "nodb") body = html`<${Notice} title="Couldn't start">The database library didn't load. Check your signal and reopen the app. If it keeps happening, the setup in config.js needs a look.<//>`;
+    else if (S.phase === "loading") body = html`<${Notice} title="Loading the lineup…">Pulling the shared lineup.<//>`;
+    else if (S.phase === "slow" && !team) body = html`<${Notice} title="Still loading">The shared lineup hasn't answered yet. Check your signal and give it a moment.<//>`;
+    else if (!team) body = html`<${Notice} title="No roster yet">${!canEdit ? html`<div>An editor needs to set up the roster first.</div><div style=${{ marginTop: 12 }}><${Chip} kind="blue" onClick=${() => setSheet("setup")}>Sign in<//></div>` : html`<${Chip} kind="blue" onClick=${guard(() => { const t = C.makeTeam(); const gm = C.makeGame({ battingOrder: t.roster.map((p) => p.id) }); t.order = [gm.id]; t.activeId = gm.id; S.setTeam(t); S.addGameDoc(gm); })}>Create the Crusaders roster<//>`}<//>`;
+    else if (!g) body = html`<${Notice} title="No games scheduled">${html`<${Chip} kind="blue" onClick=${() => addGame({})}>Add the first game<//>`}<//>`;
+    else {
+      body = tab === "game" ? html`<${Dugout} ...${ctx} />`
+        : tab === "plan" ? html`<${Plan} ...${ctx} />`
+        : tab === "bat" ? html`<${Batting} ...${ctx} />`
+        : tab === "depth" ? html`<${Depth} ...${ctx} />`
+        : tab === "sched" ? html`<${Schedule} ...${ctx} />`
+        : html`<${Season} ...${ctx} />`;
+    }
+
+    return html`
+      <div className="app">
+        <${Header} ...${ctx} note=${note} />
+        <main className=${"main" + (tab === "season" ? " scroll" : "")}>${body}</main>
+        <${TabBar} tab=${tab} setTab=${setTab} />
+        ${sheet === "setup" && html`<${SetupSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
+        ${sheet === "card" && g && html`<${CardSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
+        ${sheet && sheet.avail && html`<${AvailabilitySheet} ...${ctx} gm=${games.find((x) => x.id === sheet.avail)} onClose=${() => setSheet(null)} />`}
+        ${sheet && sheet.editGame && html`<${GameEditSheet} ...${ctx} gm=${games.find((x) => x.id === sheet.editGame)} onClose=${() => setSheet(null)} />`}
+        ${sheet === "addGames" && html`<${AddGamesSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
+      </div>`;
+  }
+
+  const Notice = ({ title, children }) => html`<div className="notice"><div className="notice-t">${title}</div><div className="notice-b">${children}</div></div>`;
+
+  /* ============================================================ */
+  /*  Header + tabs                                                */
+  /* ============================================================ */
+  function Header({ team, g, S, A, note, setSheet }) {
+    const name = (team && team.name) || "CRUSADERS";
+    const ago = (t) => { if (!t) return ""; const n = Math.round((Date.now() - t) / 1000); return n < 5 ? "just now" : n < 60 ? n + "s" : Math.round(n / 60) + "m"; };
+    return html`<header className="hdr">
+      <img src=${window.CRU_LOGO} alt="" className="crest" />
+      <div className="hdr-mid">
+        <div className="hdr-1"><span className="team">${name}</span><span className="appname">Dugout Manager</span></div>
+        <div className="hdr-2">
+          ${g ? html`<span>${g.opponent ? "vs " + g.opponent : "No opponent"} · ${C.pretty(g.date)}${g.status === "final" ? " · final" : ""}</span>` : null}
+          ${note ? html`<span className="note">${note}</span>` : html`<span className=${"dot " + S.phase}></span>`}
+          ${S.lastSync && !note ? html`<span className="dim">${ago(S.lastSync)}</span>` : null}
+          ${!A.ready ? null : !A.email ? html`<span className="lock">View only</span>` : !A.isEditor ? html`<span className="lock">Not an editor</span>` : null}
+        </div>
+      </div>
+      <button className="hbtn" onClick=${() => setSheet("card")}>Card</button>
+      <button className="hbtn" onClick=${() => setSheet("setup")}>Setup</button>
+    </header>`;
+  }
+
+  function TabBar({ tab, setTab }) {
+    const tabs = [["game", "Dugout"], ["plan", "Plan"], ["bat", "Batting"], ["depth", "Depth"], ["sched", "Schedule"], ["season", "Season"]];
+    return html`<nav className="tabs">${tabs.map(([k, l]) => html`<button key=${k} className=${"tab" + (tab === k ? " on" : "")} onClick=${() => setTab(k)}>${l}</button>`)}</nav>`;
+  }
+
+  /* ============================================================ */
+  /*  Dugout: field view / lineup view                             */
+  /* ============================================================ */
+  const SPOTS = { P: [50, 57], C: [50, 86], "1ST": [73, 59], "2ND": [63, 41], SS: [37, 41], "3RD": [27, 59], LF: [19, 20], CF: [50, 10], RF: [81, 20] };
+
+  function Dugout(ctx) {
+    const { team, g, setGame, view, setView, say, setSheet, canEdit } = ctx;
+    const [carry, setCarry] = useState(true);
+    const [pick, setPick] = useState(null); // {pos} or {pid}
+    const inn = Math.min(g.inning || 0, g.innings - 1);
+    const here = C.available(team, g);
+    const out = team.roster.filter((p) => C.isOut(g, p.id));
+    const benched = here.filter((p) => { const q = C.posOf(g, p.id, inn); return !q || q === BENCH; });
+    const audit = C.inningAudit(team, g, inn);
+    const nameAt = (pos) => here.find((p) => C.posOf(g, p.id, inn) === pos);
+
+    const place = (pid, pos) => setGame(g.id, (gm) => C.setPosIn(team, gm, pid, inn, pos, carry));
+    const onDrop = (from, to) => {
+      const [fk, fv] = from.split(":"); const [tk, tv] = to.split(":");
+      if (fk !== "player") return;
+      if (tk === "pos") place(fv, tv);
+      else if (tk === "bench") place(fv, BENCH);
+      else if (tk === "player") { // dropped on a player: take his spot
+        const theirs = C.posOf(g, tv, inn) || BENCH;
+        place(fv, theirs);
+      }
+    };
+    const { drag, bind, ghost } = useDrag((a, b) => canEdit ? onDrop(a, b) : say("View only"));
+
+    const short = (n) => n.length > 9 ? n.split(" ")[0].slice(0, 9) : n;
+    const nextUp = (pos) => C.nextUp(team, g, inn, pos);
+
+    return html`<div className="dug">
+      <div className="row inn-row">
+        <div className="seg">
+          ${[...Array(g.innings).keys()].map((i) => html`<button key=${i} className=${"segb" + (i === inn ? " on" : "")} onClick=${() => setGame(g.id, (gm) => ({ ...gm, inning: i }))}>${i + 1}</button>`)}
+          <button className="segb plus" title="Add an inning" onClick=${() => setGame(g.id, (gm) => C.addInning(team, gm))}>+</button>
+        </div>
+        <div className="seg">
+          <button className=${"segb" + (view === "field" ? " on" : "")} onClick=${() => setView("field")}>Field</button>
+          <button className=${"segb" + (view === "lineup" ? " on" : "")} onClick=${() => setView("lineup")}>Lineup</button>
+        </div>
+      </div>
+
+      ${view === "field" ? html`
+        <div className="diamond-wrap">
+          <div className="diamond">
+            <svg viewBox="0 0 100 100" className="dsvg" aria-hidden="true">
+              <path d="M2 32 Q50 -14 98 32 L50 92 Z" className="grass" />
+              <path d="M50 92 L78 60 L50 32 L22 60 Z" className="dirt" />
+              <circle cx="50" cy="57" r="5" className="dirt" />
+              <path d="M50 88 L74 62 L50 36 L26 62 Z" className="inf" />
+              <circle cx="50" cy="90" r="4" className="dirt" />
+            </svg>
+            ${POSITIONS.map((pos) => {
+              const p = nameAt(pos);
+              const [x, y] = SPOTS[pos];
+              const nu = !p ? nextUp(pos) : null;
+              const over = drag && drag.over === "pos:" + pos;
+              return html`<div key=${pos} className=${"slot " + C.posKind(pos) + (p ? "" : " open") + (over ? " over" : "")}
+                  style=${{ left: x + "%", top: y + "%" }} data-drop=${"pos:" + pos}
+                  ...${p ? bind("player:" + p.id, p.name, () => setPick({ pos })) : { onClick: () => setPick({ pos }) }}>
+                <span className="slot-pos">${pos}</span>
+                <span className="slot-name">${p ? short(p.name) : nu ? "next: " + short(nu.name) : "open"}</span>
+              </div>`;
+            })}
+          </div>
+        </div>
+        <div className=${"bench" + (drag && drag.over === "bench" ? " over" : "")} data-drop="bench">
+          <span className="bench-l">Bench</span>
+          ${benched.length === 0 ? html`<span className="dim">nobody</span>` : null}
+          ${benched.map((p) => html`<div key=${p.id} className=${"bchip" + (drag && drag.over === "player:" + p.id ? " over" : "")} data-drop=${"player:" + p.id}
+              ...${bind("player:" + p.id, p.name, () => setPick({ pid: p.id }))}>${short(p.name)}<small>${C.benchIn(g, p.id)} sat</small></div>`)}
+        </div>`
+      : html`<div className="lineup">
+          ${C.orderedRoster(team, g).filter((p) => !C.isOut(g, p.id)).map((p, i) => {
+            const pos = C.posOf(g, p.id, inn);
+            const nxt = inn + 1 < g.innings ? C.posOf(g, p.id, inn + 1) : null;
+            return html`<button key=${p.id} className="lrow" onClick=${() => setPick({ pid: p.id })}>
+              <span className="num">${i + 1}</span><span className="nm">${p.name}</span>
+              ${nxt != null ? html`<span className="nxt">${inn + 2}: ${nxt || "—"}</span>` : null}
+              <${Pos} pos=${pos} />
+            </button>`;
+          })}
+        </div>`}
+
+      <div className="row tools">
+        ${!audit.ok ? html`<span className="warn">${audit.empty.length ? "Open: " + audit.empty.join(" ") : audit.unset.length ? "No spot: " + audit.unset.map((p) => p.name.split(" ")[0]).join(", ") : audit.illegal[0] || "Doubled up"}</span>` : html`<span className="okay">Inning ${inn + 1} set</span>`}
+        <${Chip} small on=${carry} onClick=${() => setCarry(!carry)}>${carry ? "✓ " : ""}Carry<//>
+        ${inn + 1 < g.innings
+          ? html`<${Chip} small kind="blue" onClick=${() => setGame(g.id, (gm) => ({ ...C.copyInning(gm, inn, inn + 1), inning: inn + 1 }))}>Repeat → ${inn + 2}<//>`
+          : html`<${Chip} small kind="blue" onClick=${() => setGame(g.id, (gm) => ({ ...C.addInningCopy(gm), inning: inn + 1 }))}>Repeat as ${inn + 2}<//>`}
+        <${Chip} small onClick=${() => setSheet({ avail: g.id })}>Out${out.length ? " (" + out.length + ")" : ""}<//>
+      </div>
+      ${ghost}
+      ${pick && pick.pos && html`<${WhoPicker} ...${ctx} inn=${inn} pos=${pick.pos} onPick=${(pid) => { place(pid, pick.pos); setPick(null); }} onClose=${() => setPick(null)} />`}
+      ${pick && pick.pid && html`<${WherePicker} ...${ctx} inn=${inn} pid=${pick.pid} onPick=${(pos) => { place(pick.pid, pos); setPick(null); }} onClose=${() => setPick(null)} />`}
+    </div>`;
+  }
+
+  /* who should play pos this inning: next guy up first */
+  function WhoPicker({ team, g, inn, pos, onPick, onClose }) {
+    const list = C.candidates(team, g, inn, pos);
+    const others = C.available(team, g).filter((p) => !C.canPlay(team, p.id, pos) && C.posOf(g, p.id, inn) !== pos);
+    const cur = C.available(team, g).find((p) => C.posOf(g, p.id, inn) === pos);
+    return html`<${Sheet} title=${"Who plays " + pos + " in inning " + (inn + 1) + "?"} onClose=${onClose}>
+      ${cur ? html`<div className="dim small" style=${{ marginBottom: 6 }}>Now: ${cur.name}. Whoever you pick swaps into ${pos}; ${cur.name.split(" ")[0]} takes their spot.</div>` : null}
+      <div className="list">
+        ${list.map((c, i) => html`<button key=${c.id} className="prow" onClick=${() => onPick(c.id)}>
+          <span className="nm">${c.name}</span>
+          ${i === 0 ? html`<span className="badge">Next up</span>` : html`<span className="dim small">#${c.rank + 1} on chart</span>`}
+          <${Pos} pos=${c.cur || BENCH} small />
+        </button>`)}
+        ${others.length ? html`<div className="dim small" style=${{ margin: "8px 0 4px" }}>Not on the ${pos} depth chart</div>` : null}
+        ${others.map((p) => html`<button key=${p.id} className="prow faded" onClick=${() => onPick(p.id)}><span className="nm">${p.name}</span><${Pos} pos=${C.posOf(g, p.id, inn) || BENCH} small /></button>`)}
+      </div><//>`;
+  }
+
+  /* where should pid go this inning */
+  function WherePicker({ team, g, inn, pid, onPick, onClose }) {
+    const p = team.roster.find((x) => x.id === pid);
+    const cur = C.posOf(g, pid, inn);
+    return html`<${Sheet} title=${p.name + " → inning " + (inn + 1)} onClose=${onClose}>
+      <div className="posgrid">
+        ${[...POSITIONS, BENCH].map((pos) => {
+          const okp = C.canPlay(team, pid, pos);
+          const holder = C.available(team, g).find((x) => x.id !== pid && C.posOf(g, x.id, inn) === pos);
+          return html`<button key=${pos} className=${"pbtn " + C.posKind(pos) + (okp ? "" : " off") + (pos === cur ? " cur" : "")} onClick=${() => onPick(pos)}>
+            <b>${pos}</b><small>${pos === BENCH ? "" : holder ? "↔ " + holder.name.split(" ")[0] : "open"}</small>
+          </button>`;
+        })}
+      </div>
+      <div className="dim small" style=${{ marginTop: 8 }}>Greyed spots aren't on his depth chart. Tapping one still works; the inning gets flagged.</div><//>`;
+  }
+
+  /* ============================================================ */
+  /*  Plan grid                                                    */
+  /* ============================================================ */
+  function Plan(ctx) {
+    const { team, g, games, setGame, say } = ctx;
+    const [cell, setCell] = useState(null);
+    const rows = C.orderedRoster(team, g);
+    const N = g.innings;
+    const audits = [...Array(N).keys()].map((i) => C.inningAudit(team, g, i));
+    return html`<div className="plan">
+      <div className="row tools top">
+        <${Chip} small kind="blue" onClick=${() => setGame(g.id, (gm) => C.autoRotate(team, gm, C.seasonBenchSeed(team, games, gm.id)))}>Auto-rotate<//>
+        <${Chip} small onClick=${() => setGame(g.id, (gm) => C.addInning(team, gm))}>+ Inning<//>
+        ${N > 1 ? html`<${Chip} small onClick=${() => setGame(g.id, (gm) => C.dropInning(gm))}>− Inning<//>` : null}
+        <span className="dim small grow right">rows in batting order</span>
+      </div>
+      <div className="grid" style=${{ gridTemplateColumns: `minmax(0,1.6fr) repeat(${N}, minmax(0,1fr)) 30px` }}>
+        <div className="gh">Player</div>
+        ${[...Array(N).keys()].map((i) => html`<div key=${i} className=${"gh" + (audits[i].ok ? " okh" : " warnh")}>${i + 1}</div>`)}
+        <div className="gh">Sit</div>
+        <div className="gh rep">Repeat →</div>
+        ${[...Array(N).keys()].map((i) => html`<button key=${"r" + i} className="repb" title=${i + 1 < N ? `Copy inning ${i + 1} into ${i + 2}` : `Add inning ${i + 2} as a copy`}
+          onClick=${() => setGame(g.id, (gm) => (i + 1 < N ? C.copyInning(gm, i, i + 1) : C.addInningCopy(gm)))}>${i + 1 < N ? "→" : "+→"}</button>`)}
+        <div></div>
+        ${rows.map((p) => {
+          const isOut = C.isOut(g, p.id);
+          return html`<${React.Fragment} key=${p.id}>
+            <div className=${"gn" + (isOut ? " faded" : "")}>${p.name}${isOut ? html`<small> out</small>` : null}</div>
+            ${[...Array(N).keys()].map((i) => {
+              const pos = C.posOf(g, p.id, i);
+              const bad = pos && pos !== BENCH && !C.canPlay(team, p.id, pos);
+              return html`<button key=${i} className=${"gc " + C.posKind(pos) + (pos ? "" : " empty") + (bad ? " bad" : "")} disabled=${isOut} onClick=${() => setCell({ pid: p.id, inn: i })}>${isOut ? "" : pos || "+"}</button>`;
+            })}
+            <div className=${"gs" + (C.benchIn(g, p.id) === 0 && !isOut ? " zero" : "")}>${isOut ? "" : C.benchIn(g, p.id)}</div>
+          <//>`;
+        })}
+      </div>
+      <div className="auditline">${audits.map((a, i) => html`<span key=${i} className=${a.ok ? "okay" : "warn"}>${i + 1}${a.ok ? " ✓" : a.empty.length ? " open " + a.empty.join(" ") : a.unset.length ? " unset" : a.dupes.length ? " dup" : " chart"}</span>`)}</div>
+      ${cell && html`<${WherePicker} ...${ctx} inn=${cell.inn} pid=${cell.pid} onPick=${(pos) => { setGame(g.id, (gm) => C.setPosIn(team, gm, cell.pid, cell.inn, pos, false)); setCell(null); }} onClose=${() => setCell(null)} />`}
+    </div>`;
+  }
+
+  /* ============================================================ */
+  /*  Batting order (drag)                                         */
+  /* ============================================================ */
+  function Batting(ctx) {
+    const { team, g, setGame, canEdit, say } = ctx;
+    const order = C.orderedRoster(team, g);
+    const inPlay = order.filter((p) => !C.isOut(g, p.id));
+    const outs = order.filter((p) => C.isOut(g, p.id));
+    const ids = inPlay.map((p) => p.id);
+    const { drag, bind, ghost } = useDrag((from, to) => {
+      if (!canEdit) return say("View only");
+      const a = ids.indexOf(from.split(":")[1]), b = ids.indexOf(to.split(":")[1]);
+      if (a < 0 || b < 0) return;
+      const moved = C.moveInList(ids, a, b);
+      setGame(g.id, (gm) => ({ ...gm, battingOrder: [...moved, ...outs.map((p) => p.id)] }));
+    });
+    return html`<div className="bat">
+      <div className="row tools top"><span className="dim small">Drag a name to move him. Inning 1 position shown.</span>
+        <${Chip} small onClick=${() => setGame(g.id, (gm) => ({ ...gm, battingOrder: [...ids.slice(3), ...ids.slice(0, 3), ...outs.map((p) => p.id)] }))}>Rotate 3<//></div>
+      <div className="blist">
+        ${inPlay.map((p, i) => html`<div key=${p.id} className=${"brow" + (drag && drag.over === "bat:" + p.id ? " over" : "") + (drag && drag.key === "bat:" + p.id ? " lifting" : "")} data-drop=${"bat:" + p.id} ...${bind("bat:" + p.id, p.name)}>
+          <span className="num">${i + 1}</span><span className="nm">${p.name}</span><span className="grip">⋮⋮</span><${Pos} pos=${C.posOf(g, p.id, 0)} small />
+        </div>`)}
+        ${outs.map((p) => html`<div key=${p.id} className="brow faded"><span className="num">–</span><span className="nm">${p.name}</span><span className="dim small">${g.out[p.id]}</span></div>`)}
+      </div>
+      ${ghost}
+    </div>`;
+  }
+
+  /* ============================================================ */
+  /*  Depth chart                                                  */
+  /* ============================================================ */
+  function Depth(ctx) {
+    const { team, g, setTeam, canEdit, say } = ctx;
+    const [pos, setPos] = useState("P");
+    const list = team.depth[pos] || [];
+    const on = list.map((id) => team.roster.find((p) => p.id === id)).filter(Boolean);
+    const off = team.roster.filter((p) => !list.includes(p.id));
+    const { drag, bind, ghost } = useDrag((from, to) => {
+      if (!canEdit) return say("View only");
+      const a = list.indexOf(from.split(":")[1]), b = list.indexOf(to.split(":")[1]);
+      if (a < 0 || b < 0) return;
+      setTeam((t) => ({ ...t, depth: { ...t.depth, [pos]: C.moveInList(list, a, b) } }));
+    });
+    const toggle = (pid) => setTeam((t) => {
+      const cur = t.depth[pos] || [];
+      const next = cur.includes(pid) ? cur.filter((x) => x !== pid) : [...cur, pid];
+      return { ...t, depth: { ...t.depth, [pos]: next } };
+    });
+    const inn = Math.min(g.inning || 0, g.innings - 1);
+    const nu = C.nextUp(team, g, inn, pos);
+    return html`<div className="depth">
+      <div className="posrow">${POSITIONS.map((q) => html`<button key=${q} className=${"pchip " + C.posKind(q) + (q === pos ? " on" : "")} onClick=${() => setPos(q)}>${q}<small>${(team.depth[q] || []).length}</small></button>`)}</div>
+      <div className="row tools top"><span className="dim small">${pos}: drag to rank. ${nu ? `Next up this inning: ${nu.name}` : "Everyone's in or out."}</span></div>
+      <div className="blist">
+        ${on.map((p, i) => html`<div key=${p.id} className=${"brow" + (drag && drag.over === "d:" + p.id ? " over" : "") + (drag && drag.key === "d:" + p.id ? " lifting" : "")} data-drop=${"d:" + p.id} ...${bind("d:" + p.id, p.name)}>
+          <span className="num">${i + 1}</span><span className="nm">${p.name}</span><span className="grip">⋮⋮</span>
+          <button className="xb" onClick=${(e) => { e.stopPropagation(); toggle(p.id); }} onPointerDown=${(e) => e.stopPropagation()} title="Take off this chart">✕</button>
+        </div>`)}
+        ${off.length ? html`<div className="dim small" style=${{ margin: "6px 2px 2px" }}>Not on the ${pos} chart</div>` : null}
+        ${off.map((p) => html`<div key=${p.id} className="brow faded"><span className="num">·</span><span className="nm">${p.name}</span>
+          <button className="xb add" onClick=${() => toggle(p.id)} title="Add to this chart">+</button></div>`)}
+      </div>
+      ${ghost}
+    </div>`;
+  }
+
+  /* ============================================================ */
+  /*  Schedule                                                     */
+  /* ============================================================ */
+  function Schedule(ctx) {
+    const { team, games, ordered, g, setActive, removeGame, moveGame, setGame, setSheet } = ctx;
+    return html`<div className="sched">
+      <div className="row tools top"><span className="dim small">Tap a game to manage it. Everything else follows.</span><${Chip} small kind="blue" onClick=${() => setSheet("addGames")}>Add games<//></div>
+      <div className="glist">
+        ${ordered.map((gm, i) => {
+          const st = C.gameStatus(team, gm);
+          const now = gm.id === g.id;
+          const outN = Object.keys(gm.out || {}).length;
+          const res = C.resultOf(gm);
+          return html`<div key=${gm.id} className=${"grow" + (now ? " now" : "")}>
+            <button className="gmain" onClick=${() => setActive(gm.id)}>
+              <span className="gopp">${gm.opponent || "Unnamed opponent"}</span>
+              <span className="gmeta">${C.pretty(gm.date)} · ${gm.innings} inn · ${st.playing} in${outN ? ` · ${outN} out` : ""}</span>
+              ${gm.status === "final"
+                ? html`<span className=${"gres " + (res || "")}>${res ? `${res} ${gm.us}–${gm.them}` : "Final"}</span>`
+                : html`<span className=${st.ready ? "okay" : "warn"}>${st.ready ? "Plan set" : st.holes + " open"}</span>`}
+              ${now ? html`<span className="badge">Managing</span>` : null}
+            </button>
+            <div className="gbtns">
+              <button onClick=${() => setSheet({ editGame: gm.id })}>Edit</button>
+              <button onClick=${() => setSheet({ avail: gm.id })}>Out${outN ? ` ${outN}` : ""}</button>
+              ${gm.status !== "final" ? html`<button onClick=${() => setGame(gm.id, (x) => C.autoRotate(team, x, C.seasonBenchSeed(team, games, x.id)))}>Build</button>` : null}
+              <button onClick=${() => ctx.addGame({ opponent: gm.opponent, date: gm.date, copyFrom: gm.id, activate: false })}>Dup</button>
+              <button onClick=${() => moveGame(gm.id, -1)} disabled=${i === 0}>▲</button>
+              <button onClick=${() => moveGame(gm.id, 1)} disabled=${i === ordered.length - 1}>▼</button>
+              <button className="danger" onClick=${() => removeGame(gm.id)} disabled=${ordered.length <= 1}>✕</button>
+            </div>
+          </div>`;
+        })}
+      </div>
+    </div>`;
+  }
+
+  function GameEditSheet({ gm, setGame, onClose }) {
+    if (!gm) return null;
+    return html`<${Sheet} title="Game details" onClose=${onClose}>
+      <${Field} label="Opponent"><input value=${gm.opponent} onChange=${(e) => setGame(gm.id, (x) => ({ ...x, opponent: e.target.value }))} placeholder="Opponent or tournament" /><//>
+      <${Field} label="Date"><input type="date" value=${gm.date} onChange=${(e) => setGame(gm.id, (x) => ({ ...x, date: e.target.value }))} /><//>
+      <${Field} label="Innings planned"><div className="seg">${[3, 4, 5, 6, 7].map((n) => html`<button key=${n} className=${"segb" + (gm.innings === n ? " on" : "")} onClick=${() => setGame(gm.id, (x) => { let y = x; while (y.innings > n) y = C.dropInning(y); return { ...y, innings: n }; })}>${n}</button>`)}</div><//>
+    <//>`;
+  }
+
+  function AddGamesSheet({ g, addGame, onClose }) {
+    const [d, setD] = useState({ opponent: "", date: g ? C.addDays(g.date, 7) : C.todayISO(), count: 1, copy: true });
+    const go = () => {
+      const n = Math.max(1, Math.min(6, d.count));
+      for (let k = 0; k < n; k++) addGame({ opponent: n === 1 ? d.opponent : `${d.opponent || "Game"} ${k + 1}`, date: d.date, copyFrom: d.copy && g ? g.id : null, activate: k === 0 });
+      onClose();
+    };
+    return html`<${Sheet} title="Add games" onClose=${onClose}>
+      <${Field} label="Opponent, or a tournament name"><input value=${d.opponent} onChange=${(e) => setD({ ...d, opponent: e.target.value })} placeholder="Spring Classic" /><//>
+      <${Field} label="Date"><input type="date" value=${d.date} onChange=${(e) => setD({ ...d, date: e.target.value })} /><//>
+      <${Field} label="How many"><div className="seg">${[1, 2, 3, 4, 5].map((n) => html`<button key=${n} className=${"segb" + (d.count === n ? " on" : "")} onClick=${() => setD({ ...d, count: n })}>${n}</button>`)}</div><//>
+      <${Chip} on=${d.copy} onClick=${() => setD({ ...d, copy: !d.copy })} style=${{ width: "100%", justifyContent: "flex-start", marginTop: 8 }}>${d.copy ? "✓ " : ""}Start each from the current game's plan<//>
+      <${Chip} kind="blue" onClick=${go} style=${{ width: "100%", marginTop: 12, padding: 12 }}>Add to schedule<//>
+    <//>`;
+  }
+
+  function AvailabilitySheet({ team, gm, setGame, onClose }) {
+    if (!gm) return null;
+    return html`<${Sheet} title=${"Who's out — " + (gm.opponent || C.pretty(gm.date))} onClose=${onClose} tall>
+      <div className="dim small" style=${{ marginBottom: 8 }}>This game only. Marking a kid out benches him and the next guy up on the depth chart covers his spot.</div>
+      <div className="list">
+        ${team.roster.map((p) => {
+          const r = (gm.out || {})[p.id];
+          return html`<div key=${p.id} className=${"arow" + (r ? " isout" : "")}>
+            <div className="arow-h"><span className="nm">${p.name}</span>${r ? html`<button className="chip sm green" onClick=${() => setGame(gm.id, (x) => C.setOutIn(team, x, p.id, null))}>Available<//>` : null}</div>
+            <div className="reasons">${OUT_REASONS.map((q) => html`<button key=${q} className=${"chip sm" + (r === q ? " red" : "")} onClick=${() => setGame(gm.id, (x) => C.setOutIn(team, x, p.id, r === q ? null : q))}>${q}</button>`)}</div>
+          </div>`;
+        })}
+      </div><//>`;
+  }
+
+  /* ============================================================ */
+  /*  Season: scores, record, sit totals                           */
+  /* ============================================================ */
+  function Season(ctx) {
+    const { team, games, ordered, setGame, setActive } = ctx;
+    const rec = C.record(games);
+    const finals = games.filter((x) => x.status === "final");
+    const sits = (id) => finals.reduce((n, x) => n + C.benchIn(x, id), 0);
+    const missed = (id) => finals.filter((x) => C.isOut(x, id)).length;
+    const num = (v) => (v === "" || v == null ? null : Math.max(0, Math.min(99, Number(v) || 0)));
+    const sorted = [...team.roster].sort((a, b) => sits(b.id) - sits(a.id));
+    return html`<div className="season">
+      <div className="rec">
+        <div className="recbig">${rec.w}<span>–</span>${rec.l}${rec.t ? html`<span>–</span>${rec.t}` : null}</div>
+        <div className="recsub">${finals.length} final · RF ${rec.rf} · RA ${rec.ra}${finals.length ? ` · ${(rec.rf - rec.ra) >= 0 ? "+" : ""}${rec.rf - rec.ra}` : ""}</div>
+      </div>
+      <div className="sec-t">Games</div>
+      <div className="slist">
+        ${ordered.map((gm) => {
+          const res = C.resultOf(gm);
+          return html`<div key=${gm.id} className=${"srow" + (gm.status === "final" ? " fin" : "")}>
+            <button className="sname" onClick=${() => setActive(gm.id)}><b>${gm.opponent || "Unnamed opponent"}</b><small>${C.pretty(gm.date)}</small></button>
+            <label className="score"><small>Cru</small><input type="number" inputMode="numeric" min="0" max="99" value=${gm.us == null ? "" : gm.us} onChange=${(e) => setGame(gm.id, (x) => ({ ...x, us: num(e.target.value) }))} /></label>
+            <label className="score"><small>Them</small><input type="number" inputMode="numeric" min="0" max="99" value=${gm.them == null ? "" : gm.them} onChange=${(e) => setGame(gm.id, (x) => ({ ...x, them: num(e.target.value) }))} /></label>
+            <button className=${"chip sm " + (gm.status === "final" ? (res === "W" ? "green" : res === "L" ? "red" : "") : "")} onClick=${() => setGame(gm.id, (x) => ({ ...x, status: x.status === "final" ? "planned" : "final" }))}>${gm.status === "final" ? (res || "Final") : "Mark final"}</button>
+          </div>`;
+        })}
+      </div>
+      <div className="sec-t">Sit totals <span className="dim small">(final games only)</span></div>
+      <div className="slist">
+        ${sorted.map((p) => html`<div key=${p.id} className="trow"><span className="nm">${p.name}</span>${missed(p.id) ? html`<span className="dim small">${missed(p.id)} missed</span>` : null}<b>${sits(p.id)}</b><span className="dim small">sat</span></div>`)}
+      </div>
+    </div>`;
+  }
+
+  /* ============================================================ */
+  /*  Setup / lineup card                                          */
+  /* ============================================================ */
+  function SignIn({ A }) {
+    const [email, setEmail] = useState("");
+    const [pw, setPw] = useState("");
+    const [newPw, setNewPw] = useState("");
+    const [showChange, setShowChange] = useState(false);
+    const [msg, setMsg] = useState("");
+    const [busy, setBusy] = useState(false);
+    if (!A.ready) return html`<div className="panel">Checking sign-in…</div>`;
+    if (A.email) {
+      const change = async () => {
+        if (newPw.length < 6) { setMsg("Use at least 6 characters."); return; }
+        setBusy(true); const err = await A.changePassword(newPw); setBusy(false);
+        setMsg(err || "Password changed."); if (!err) { setNewPw(""); setShowChange(false); }
+      };
+      return html`<div className=${"panel" + (A.isEditor ? "" : " red")}>
+        <b>${A.isEditor ? "Signed in as an editor" : "Signed in, view only"}</b>
+        <div className="dim small" style=${{ margin: "4px 0 8px" }}>${A.email}${A.isEditor ? "" : " isn't on the editors list yet. It gets added in Supabase."}</div>
+        <div className="row">
+          <button className="chip sm" onClick=${() => A.signOut()}>Sign out</button>
+          <button className="chip sm" onClick=${() => { setShowChange(!showChange); setMsg(""); }}>Change password</button>
+        </div>
+        ${showChange ? html`<div className="row" style=${{ marginTop: 8 }}>
+          <input id="new-password" type="password" autoComplete="new-password" value=${newPw} onChange=${(e) => setNewPw(e.target.value)} placeholder="New password" style=${{ flex: 1 }} />
+          <button className="chip sm green" disabled=${busy} onClick=${change}>Save</button></div>` : null}
+        ${msg ? html`<div className="small" style=${{ marginTop: 6, color: "var(--line)" }}>${msg}</div>` : null}
+      </div>`;
+    }
+    const go = async (e) => {
+      if (e) e.preventDefault();
+      if (!email || !pw) { setMsg("Enter your email and password."); return; }
+      setBusy(true); setMsg("");
+      const err = await A.signIn(email, pw);
+      setBusy(false);
+      if (err) setMsg(err); else setPw("");
+    };
+    return html`<form className="panel red" onSubmit=${go}>
+      <b>View only.</b> Coaches sign in to make changes.
+      <input id="signin-email" type="email" autoComplete="username" inputMode="email" value=${email} onChange=${(e) => setEmail(e.target.value)} placeholder="Email" style=${{ width: "100%", marginTop: 8 }} />
+      <div className="row" style=${{ marginTop: 6 }}>
+        <input id="signin-password" type="password" autoComplete="current-password" value=${pw} onChange=${(e) => setPw(e.target.value)} placeholder="Password" style=${{ flex: 1 }} />
+        <button type="submit" className="chip sm green" disabled=${busy}>${busy ? "Signing in…" : "Sign in"}</button>
+      </div>
+      ${msg ? html`<div className="small" style=${{ marginTop: 6, color: "var(--line)" }}>${msg}</div>` : null}
+    </form>`;
+  }
+
+  function SetupSheet({ team, S, A, setTeam, setGame, onClose }) {
+    const [nm, setNm] = useState("");
+    const rename = (id, v) => setTeam((t) => ({ ...t, roster: t.roster.map((p) => (p.id === id ? { ...p, name: v.toUpperCase() } : p)) }));
+    const remove = (id) => setTeam((t) => {
+      const depth = {}; POSITIONS.forEach((q) => (depth[q] = (t.depth[q] || []).filter((x) => x !== id)));
+      return { ...t, roster: t.roster.filter((p) => p.id !== id), depth };
+    });
+    const add = () => {
+      if (!nm.trim()) return;
+      const p = { id: C.uid(), name: nm.trim().toUpperCase() };
+      setTeam((t) => { const depth = {}; POSITIONS.forEach((q) => (depth[q] = [...(t.depth[q] || []), p.id])); return { ...t, roster: [...t.roster, p], depth }; });
+      S.games.forEach((gm) => { if (gm.status !== "final") setGame(gm.id, (x) => ({ ...x, battingOrder: [...x.battingOrder, p.id], plan: { ...x.plan, [p.id]: [] } })); });
+      setNm("");
+    };
+    return html`<${Sheet} title="Setup" onClose=${onClose} tall>
+      <${SignIn} A=${A} />
+      <${Field} label="Team name"><input value=${team.name} onChange=${(e) => setTeam((t) => ({ ...t, name: e.target.value.toUpperCase() }))} /><//>
+      <div className="sec-t">Roster</div>
+      <div className="list">
+        ${team.roster.map((p) => html`<div key=${p.id} className="row"><input value=${p.name} onChange=${(e) => rename(p.id, e.target.value)} style=${{ flex: 1 }} /><button className="xb" onClick=${() => remove(p.id)}>✕</button></div>`)}
+        <div className="row"><input value=${nm} onChange=${(e) => setNm(e.target.value)} placeholder="Add player" style=${{ flex: 1 }} /><button className="chip sm green" onClick=${add}>Add</button></div>
+      </div>
+      <div className="dim small" style=${{ marginTop: 8 }}>Positions each kid can play are set on the Depth tab.</div>
+    <//>`;
+  }
+
+  function CardSheet({ team, g, onClose, say }) {
+    const text = C.lineupText(team, g);
+    const copy = async () => { try { await navigator.clipboard.writeText(text); say("Copied — paste into the team text"); } catch (e) { say("Couldn't copy. Select the text and copy by hand.", 2600); } };
+    return html`<${Sheet} title="Lineup card" onClose=${onClose} tall>
+      <${Chip} kind="green" onClick=${copy} style=${{ marginBottom: 8 }}>Copy for text<//>
+      <pre className="card">${text}</pre><//>`;
+  }
+
+  /* ============================================================ */
+  /*  Boot                                                         */
+  /* ============================================================ */
+  ReactDOM.createRoot(document.getElementById("root")).render(React.createElement(App));
+})();
