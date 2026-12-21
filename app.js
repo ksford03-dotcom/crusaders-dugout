@@ -358,6 +358,7 @@
         runLimit: o.runLimit !== undefined ? o.runLimit : src ? src.runLimit : 7,
         kind: o.kind || (src && src.kind) || null,
       });
+      if (o.extra) Object.assign(gm, o.extra);
       S.addGameDoc(gm);
       S.setTeam((t) => ({ ...t, order: [...t.order.filter((x) => x !== gm.id), gm.id], activeId: o.activate === false ? t.activeId : gm.id }));
       return gm.id;
@@ -410,6 +411,7 @@
         ${sheet === "suggest" && g && html`<${SuggestSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "ratings" && team && html`<${RatingsSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "stats" && team && html`<${StatsSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
+        ${sheet === "box" && team && html`<${BoxScoreSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet && sheet.player && team && html`<${PlayerSheet} ...${ctx} pid=${sheet.player} onClose=${() => setSheet(null)} />`}
       </div>`;
   }
@@ -1092,6 +1094,111 @@
   }
 
   /* ============================================================ */
+  /*  Box score import (GameChanger PDF → score + pitching lines)  */
+  /* ============================================================ */
+  const PDFJS = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/";
+  let pdfjsLoading = null;
+  function loadPdfJs() {
+    if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+    if (!pdfjsLoading) pdfjsLoading = new Promise((res, rej) => {
+      const sc = document.createElement("script");
+      sc.src = PDFJS + "pdf.min.js";
+      sc.onload = () => { window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS + "pdf.worker.min.js"; res(window.pdfjsLib); };
+      sc.onerror = () => { pdfjsLoading = null; rej(new Error("Couldn't load the PDF reader. Check your connection and try again.")); };
+      document.head.appendChild(sc);
+    });
+    return pdfjsLoading;
+  }
+  async function pdfWords(file) {
+    const lib = await loadPdfJs();
+    const doc = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+    const page = await doc.getPage(1);
+    const vp = page.getViewport({ scale: 1 });
+    const tc = await page.getTextContent();
+    return C.splitRuns(tc.items.map((it) => ({ str: it.str, x: it.transform[4], w: it.width, y: vp.height - it.transform[5] })));
+  }
+
+  function BoxScoreSheet({ team, games, stats, setGame, setStats, addGame, say, onClose }) {
+    const [err, setErr] = useState("");
+    const [busy, setBusy] = useState(false);
+    const [d, setD] = useState(null);
+    const show = useMemo(() => Object.assign({}, ...(((stats && stats.seasons) || []).map((se) => se.show || {}))), [stats]);
+    const nameOf = (id) => { if (String(id).startsWith("guest:")) return String(id).slice(6) + " (guest)"; const p = team.roster.find((x) => x.id === id); return p ? p.name : "?"; };
+
+    const pick = async (e) => {
+      const f = e.target.files && e.target.files[0];
+      e.target.value = "";
+      if (!f) return;
+      setErr(""); setBusy(true); setD(null);
+      try {
+        const box = C.parseBoxScore(await pdfWords(f));
+        if (box.error) throw new Error(box.error);
+        const u = C.boxForUs(box, team.name);
+        if (!u.pitchers.length) throw new Error("Read the score but no pitching lines for us. Is this the right PDF?");
+        // targets: games in the app that day, and past imported games that day
+        const targets = [];
+        games.filter((x) => x.date === u.date).forEach((x) => targets.push({ key: "app:" + x.id, label: `${x.opponent || "Unnamed"} (in the app)`, kind: C.kindOf(x) }));
+        ((stats && stats.seasons) || []).forEach((se) => (se.games || []).forEach((x, i) => {
+          if (x.date === u.date) targets.push({ key: `hist:${se.id}:${i}`, label: `${x.opp} (${se.label}, ${x.us}-${x.them})`, kind: x.kind || "league" });
+        }));
+        const norm = (x) => String(x || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+        const best = targets.find((t) => norm(t.label).includes(norm(u.opponent).slice(0, 6))) || targets[0];
+        setD({ ...u, file: f.name, targets, target: best ? best.key : "new", kind: best ? best.kind : "league",
+          rows: u.pitchers.map((p) => ({ ...p, id: C.matchPitcher(team.roster, show, p) })) });
+      } catch (ex) { setErr(ex.message || String(ex)); }
+      setBusy(false);
+    };
+
+    const save = () => {
+      const pitchers = d.rows.map((p) => ({ id: p.id, ip: p.ip, r: p.r, er: p.er, h: p.h, bb: p.bb, so: p.so }));
+      const res = { us: d.us, them: d.them, home: d.home, pitchers, starter: pitchers[0] ? pitchers[0].id : null };
+      if (d.target.startsWith("app:")) {
+        const id = d.target.slice(4);
+        setGame(id, (x) => ({ ...x, ...res, status: "final", kind: d.kind, runLimit: d.kind === "tournament" ? null : (x.runLimit === null ? 7 : x.runLimit), opponent: x.opponent || d.opponent }));
+      } else if (d.target.startsWith("hist:")) {
+        const [, sid, idx] = d.target.split(":");
+        setStats((st) => ({ ...st, seasons: st.seasons.map((se) => (se.id !== sid ? se : { ...se, games: se.games.map((x, j) => (j === +idx ? { ...x, ...res, kind: d.kind } : x)) })) }));
+      } else {
+        addGame({ opponent: d.opponent, date: d.date, activate: false, kind: d.kind, runLimit: d.kind === "tournament" ? null : 7,
+          extra: { ...res, status: "final" } });
+      }
+      say(`Box score saved: ${d.us > d.them ? "W" : d.us < d.them ? "L" : "T"} ${d.us}-${d.them} ${d.home ? "vs." : "@"} ${d.opponent}`);
+      onClose();
+    };
+
+    const setRow = (i, id) => setD((x) => ({ ...x, rows: x.rows.map((r, j) => (j === i ? { ...r, id } : r)) }));
+    return html`<${Sheet} title="Box score" onClose=${onClose} tall>
+      <div className="dim small" style=${{ lineHeight: 1.45, marginBottom: 8 }}>In GameChanger open the game → <b>Box Score</b> → share/export as PDF. Pick it here: I'll read the score and every pitcher's line, you check it, then save.</div>
+      <label className="chip" style=${{ display: "inline-flex", cursor: "pointer" }}>${busy ? "Reading…" : d ? "Pick a different PDF" : "Choose box score PDF"}
+        <input type="file" accept="application/pdf,.pdf" style=${{ display: "none" }} onChange=${pick} disabled=${busy} />
+      </label>
+      ${err ? html`<div className="small" style=${{ color: "var(--red)", marginTop: 8 }}>${err}</div>` : null}
+      ${d ? html`<div className="panel" style=${{ marginTop: 10 }}>
+        <div style=${{ fontSize: 16, fontWeight: 800 }}><span className=${d.us > d.them ? "wtxt" : "ltxt"}>${d.us > d.them ? "W" : d.us < d.them ? "L" : "T"} ${d.us}-${d.them}</span> ${d.home ? "vs." : "@"} ${d.opponent}</div>
+        <div className="dim small">${C.pretty(d.date)}</div>
+        <div className="sec-t">Our pitchers</div>
+        ${d.rows.map((p, i) => html`<div key=${i} className="insrow" style=${{ gridTemplateColumns: "1fr auto" }}>
+          <span className="small">${p.name} #${p.num} · ${p.ip} IP, ${p.r} R (${p.er} ER), ${p.bb} BB, ${p.so} K${i === 0 ? " · starter" : ""}</span>
+          <select value=${p.id} onChange=${(e) => setRow(i, e.target.value)}>
+            ${team.roster.map((pl) => html`<option key=${pl.id} value=${pl.id}>${pl.name}</option>`)}
+            <option value=${"guest:" + p.name}>${p.name} (guest)</option>
+          </select>
+        </div>`)}
+        <div className="sec-t">Save to</div>
+        <select value=${d.target} onChange=${(e) => { const t = d.targets.find((x) => x.key === e.target.value); setD({ ...d, target: e.target.value, kind: t ? t.kind : d.kind }); }} style=${{ width: "100%" }}>
+          ${d.targets.map((t) => html`<option key=${t.key} value=${t.key}>${t.label}</option>`)}
+          <option value="new">New game: ${d.opponent}</option>
+        </select>
+        <div className="row" style=${{ gap: 6, marginTop: 8 }}>
+          ${[["league", "League"], ["tournament", "Tournament"]].map(([v, l]) => html`<button key=${v} className=${"chip sm" + (d.kind === v ? " on" : "")} onClick=${() => setD({ ...d, kind: v })}>${l}</button>`)}
+        </div>
+        <button className="chip on" style=${{ marginTop: 12, width: "100%", justifyContent: "center" }} onClick=${save}>Save score and pitching</button>
+        <div className="dim small" style=${{ marginTop: 6 }}>Marks the game final with this score. For advanced stats, also import the team stats export (Setup → GameChanger stats).</div>
+      </div>` : null}
+    <//>`;
+  }
+
+  /* ============================================================ */
   /*  Insights: records split by runs, game type, month, starter   */
   /* ============================================================ */
   function Insights({ team, stats, setStats, canEdit, list, scope }) {
@@ -1369,6 +1476,10 @@
           ${[["all", "All games"], ["league", "League"], ["tournament", "Tournament"]].map(([v, l]) => html`<button key=${v} className=${"chip sm" + (kind === v ? " on" : "")} onClick=${() => setKind(v)}>${l}</button>`)}
         </div>
       </div>
+      ${ctx.canEdit ? html`<div className="row" style=${{ gap: 6, margin: "8px 0 2px" }}>
+        <button className="chip sm" onClick=${() => ctx.setSheet("box")}>📄 Box score</button>
+        <button className="chip sm" onClick=${() => ctx.setSheet("stats")}>📊 Team stats export</button>
+      </div>` : null}
       <div className="rec">
         <div className="recbig">${rec.w}<span>–</span>${rec.l}${rec.t ? html`<span>–</span>${rec.t}` : null}</div>
         <div className="recsub">${list.length} game${list.length === 1 ? "" : "s"} · RF ${rec.rf} · RA ${rec.ra}${list.length ? ` · ${(rec.rf - rec.ra) >= 0 ? "+" : ""}${rec.rf - rec.ra}` : ""}</div>

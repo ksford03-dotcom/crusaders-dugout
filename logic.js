@@ -615,6 +615,9 @@
   }
   // a game from this app → insights shape; the starter is whoever plays P in the 1st inning
   function gameForInsights(g) {
+    if (g.pitchers && g.pitchers.length) {   // from an imported box score: the real lines
+      return { date: g.date, opp: g.opponent, home: g.home == null ? null : !!g.home, us: g.us, them: g.them, starter: g.starter || g.pitchers[0].id, pitchers: g.pitchers };
+    }
     const plan = g.plan || {};
     const starter = Object.keys(plan).find((id) => (plan[id] || [])[0] === "P") || g.starter || null;
     // innings at P from the plan; runs aren't tracked per pitcher here
@@ -699,6 +702,104 @@
     return out;
   }
 
+
+  /* ---------- GameChanger box score (PDF) ---------- */
+  // words: [{ t, x0, x1, y }] with y growing down the page. Returns teams, score, date and both pitching tables.
+  function parseBoxScore(words) {
+    const lines = [];
+    // GameChanger PDFs carry stray single lowercase letters drawn over names; drop them
+    words = words.filter((w) => w.t && w.t.trim() && !/^[a-z]$/.test(w.t.trim()));
+    [...words].sort((a, b) => a.y - b.y || a.x0 - b.x0).forEach((w) => {
+      const L = lines.find((l) => Math.abs(l.y - w.y) < 3);
+      if (L) L.w.push(w); else lines.push({ y: w.y, w: [w] });
+    });
+    lines.forEach((l) => l.w.sort((a, b) => a.x0 - b.x0));
+    const text = (ws) => ws.map((w) => w.t).join(" ").replace(/\s+/g, " ").trim();
+    let title = null, date = null, dateY = null;
+    for (const l of lines) {
+      const t = text(l.w);
+      if (!date) {
+        const m = t.match(/(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),\s*(\d{4})/i);
+        if (m) { const mo = ["january","february","march","april","may","june","july","august","september","october","november","december"].indexOf(m[1].toLowerCase()) + 1; date = `${m[3]}-${String(mo).padStart(2, "0")}-${String(m[2]).padStart(2, "0")}`; dateY = l.y; }
+      }
+    }
+    // title: "Away N - M Home" at the top; long team names wrap onto extra lines, so split the words by the score's position
+    const top = lines.filter((l) => dateY == null ? l.y < (lines[0].y + 40) : l.y < dateY);
+    for (const l of top) {
+      for (let i = 0; i + 2 < l.w.length && !title; i++) {
+        if (/^\d+$/.test(l.w[i].t) && l.w[i + 1].t === "-" && /^\d+$/.test(l.w[i + 2].t)) {
+          const x0 = l.w[i].x0, x1 = l.w[i + 2].x1;
+          const all = top.flatMap((q) => q.w).filter((w) => w !== l.w[i] && w !== l.w[i + 1] && w !== l.w[i + 2]);
+          const away = text(all.filter((w) => w.x1 <= x0 + 1)), home = text(all.filter((w) => w.x0 >= x1 - 1));
+          if (away && home) title = { away, awayScore: +l.w[i].t, homeScore: +l.w[i + 2].t, home };
+        }
+      }
+    }
+    if (!title) return { error: "Couldn't find the score line. Is this a GameChanger box score PDF?" };
+    const pi = lines.findIndex((l) => /^PITCHING\b/i.test(text(l.w)));
+    if (pi < 0) return { error: "Couldn't find the pitching table in that PDF." };
+    // header: "<Team A> IP H R ER BB SO HR <Team B> IP H R ER BB SO HR" — split after the first HR
+    const hl = lines.slice(pi + 1, pi + 5).find((l) => l.w.filter((w) => w.t === "IP").length >= 2);
+    if (!hl) return { error: "Couldn't find the pitching table header in that PDF." };
+    const hdr = hl.w, hIdx = lines.indexOf(hl);
+    const hr = hdr.findIndex((w) => w.t === "HR");
+    if (hr < 0 || !hdr[hr + 1]) return { error: "The pitching table didn't look the way I expected." };
+    const split = (hdr[hr].x1 + hdr[hr + 1].x0) / 2;
+    const leftName = text(hdr.slice(0, hdr.findIndex((w) => w.t === "IP")));
+    const rightName = text(hdr.slice(hr + 1, hdr.findIndex((w, i) => i > hr && w.t === "IP")));
+    const row = /^(.*?)\s*#\s?(\d+)\s+(\d+\.\d)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$/;
+    const sides = { left: { name: leftName, pitchers: [] }, right: { name: rightName, pitchers: [] } };
+    const done = { left: false, right: false };
+    for (let i = hIdx + 1; i < lines.length; i++) {
+      const all = text(lines[i].w);
+      if (/^P-S\b|^BATTING\b/i.test(all)) break;
+      ["left", "right"].forEach((side) => {
+        if (done[side]) return;
+        const t = text(lines[i].w.filter((w) => (side === "left" ? w.x0 < split : w.x0 >= split)));
+        if (!t) return;
+        if (/^Totals\b/i.test(t)) { done[side] = true; return; }
+        const m = t.match(row);
+        if (m) sides[side].pitchers.push({ name: m[1].trim(), num: m[2], ip: m[3], h: +m[4], r: +m[5], er: +m[6], bb: +m[7], so: +m[8] });
+      });
+    }
+    return { ...title, date, sides };
+  }
+
+  // pdf.js gives text runs ({ str, x, w, y }); split them into words with x spread by character count
+  function splitRuns(runs) {
+    const out = [];
+    runs.forEach((r) => {
+      const str = String(r.str || "");
+      if (!str.trim()) return;
+      const per = str.length ? r.w / str.length : 0;
+      let i = 0;
+      str.split(/(\s+)/).forEach((part) => {
+        if (part && !/^\s+$/.test(part)) out.push({ t: part, x0: r.x + i * per, x1: r.x + (i + part.length) * per, y: r.y });
+        i += part.length;
+      });
+    });
+    return out;
+  }
+  // which side is us, and the result from our point of view
+  function boxForUs(box, teamName) {
+    const key = String(teamName || "Crusaders").split(/\s+/)[0].toLowerCase();
+    const isUs = (n) => String(n || "").toLowerCase().includes(key);
+    const weHome = isUs(box.home) && !isUs(box.away);
+    const side = isUs(box.sides.left.name) ? "left" : isUs(box.sides.right.name) ? "right" : (weHome ? "right" : "left");
+    return {
+      date: box.date, home: weHome, opponent: weHome ? box.away : box.home,
+      us: weHome ? box.homeScore : box.awayScore, them: weHome ? box.awayScore : box.homeScore,
+      pitchers: box.sides[side].pitchers,
+    };
+  }
+  // jersey number + first initial; a number match with a different initial is someone else (a guest)
+  function matchPitcher(roster, show, p) {
+    const numOf = (pl) => { const m = String(pl.name).match(/(\d+)\s*$/); return (show && show[pl.id] && show[pl.id].Number) || (m ? m[1] : null); };
+    const ini = String(p.name || "").trim()[0];
+    const hit = roster.find((pl) => String(numOf(pl)) === String(p.num) && (!ini || String(pl.name).trim()[0].toUpperCase() === ini.toUpperCase()));
+    return hit ? hit.id : `guest:${p.name}`;
+  }
+
   /* pair export rows with roster players: first name (either way round, so
      ALEX matches Alexander), jersey number breaks ties */
   function matchStatsToRoster(roster, rows) {
@@ -734,7 +835,7 @@
     enforceUnique, enforceUniqueGame, setPosIn, copyInning, copyForward, addInningCopy, dropInning,
     fillInning, autoRotate, addInning, candidates, nextUp, coverSpot, setOutIn, bringInTo,
     inningAudit, gameStatus, seasonBenchSeed, resultOf, record, moveInList, lineupText, orderedRoster,
-    parseICS, classifyEvent, planImport, fmtTime, parseCSV, parseGcStats, matchStatsToRoster, SHOW_COLS, PITCH_COLS, insights, gameForInsights, seasonOf, kindOf, allResults, seasonLabels, sumBatting, sumPitching,
+    parseICS, classifyEvent, planImport, fmtTime, parseCSV, parseGcStats, matchStatsToRoster, SHOW_COLS, PITCH_COLS, insights, gameForInsights, seasonOf, kindOf, allResults, seasonLabels, sumBatting, sumPitching, parseBoxScore, boxForUs, matchPitcher, splitRuns,
   };
   root.CRU = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
