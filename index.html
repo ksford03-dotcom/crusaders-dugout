@@ -105,6 +105,51 @@ input:focus,button:focus-visible{outline:2px solid var(--blue);outline-offset:1p
 .ins-splits .panel{background:transparent;border:0;padding:0}
 .tier{font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:.05em;padding:1px 6px;border-radius:999px;margin-left:4px;vertical-align:1px}
 .tier-A{background:rgba(51,140,237,.22);color:#9fc6ff}.tier-B{background:rgba(255,255,255,.08);color:var(--line)}.tier-C{background:rgba(231,102,36,.18);color:#ffb38a}
+
+.ins-dev{display:flex;flex-direction:column;gap:8px}
+.ins-dev-h{display:block;font-size:10.5px;color:var(--line);text-transform:uppercase;letter-spacing:.06em;font-weight:800;margin-bottom:3px}
+.ins-dev-s,.ins-dev-f{font-size:12.5px;line-height:1.4;margin-bottom:5px}
+.ins-dev-s b{color:#5fd37a}.ins-dev-f b{color:#ffb38a}
+.ins-dev span{color:#d5d9e1}
+.ins-how2{margin-top:2px;color:#aeb4bf;font-size:12px}.ins-how2 em{font-style:normal;font-weight:800;color:var(--line)}
+.ins-select{background:rgba(255,255,255,.06);color:var(--chalk);border:1px solid rgba(255,255,255,.15);border-radius:999px;padding:5px 10px;font-size:12.5px;font-weight:700;font-family:var(--font)}
+.stbl tbody tr.sel td{background:rgba(51,140,237,.2)}
+.ins-rcgrid{display:flex;flex-wrap:wrap;gap:6px}
+/* report card: a light, printable page */
+.rc-actions{margin-bottom:8px}
+.rc{margin-top:10px;background:#fff;color:#111827;border-radius:14px;padding:18px 18px 14px;font-family:var(--font);box-shadow:0 4px 20px rgba(0,0,0,.35)}
+.rc-head{display:flex;align-items:center;gap:10px;background:#0b2a6f;color:#fff;margin:-18px -18px 14px;padding:12px 16px;border-radius:14px 14px 0 0}
+.rc-head img{width:44px;height:44px;object-fit:contain}
+.rc-team{font-weight:900;letter-spacing:.08em;font-size:15px}
+.rc-kind{font-size:12px;opacity:.85;letter-spacing:.03em}
+.rc-name{font-size:28px;font-weight:900;line-height:1.05}
+.rc-name span{color:#2f6be8}
+.rc-basis{font-size:12px;color:#5b6472;margin:3px 0 10px}
+.rc-sec{border-top:1px solid #e5e8ee;padding-top:10px;margin-top:10px}
+.rc-st{font-size:11px;font-weight:900;letter-spacing:.09em;text-transform:uppercase;color:#0b2a6f;margin-bottom:6px}
+.rc-stats{display:grid;grid-template-columns:repeat(6,1fr);gap:4px;margin-bottom:8px}
+.rc-stats div{display:flex;flex-direction:column;align-items:center;background:#f2f5fa;border-radius:8px;padding:6px 2px}
+.rc-stats b{font-size:15px;font-variant-numeric:tabular-nums}
+.rc-stats small{font-size:9.5px;color:#5b6472;font-weight:700;text-transform:uppercase;letter-spacing:.03em}
+.rc-meters{display:flex;flex-direction:column;gap:5px}
+.rc-meter{display:grid;grid-template-columns:108px 1fr 86px;align-items:center;gap:8px;font-size:12.5px}
+.rc-ml{font-weight:700}
+.rc-track{position:relative;height:8px;border-radius:4px;background:linear-gradient(90deg,#fde3cf 0%,#fde3cf 33%,#e6ebf3 33%,#e6ebf3 67%,#d7f0dc 67%,#d7f0dc 100%)}
+.rc-track i{position:absolute;top:-3px;width:12px;height:14px;border-radius:4px;background:#0b2a6f;box-shadow:0 0 0 2px #fff}
+.rc-word{font-size:11px;font-weight:800;text-align:right}
+.rc-good{color:#127a2e}.rc-mid{color:#475266}.rc-grow{color:#b3500f}
+.rc-li{display:flex;gap:8px;font-size:12.5px;line-height:1.4;margin-bottom:7px}
+.rc-ck{color:#127a2e;font-weight:900}
+.rc-n{flex:none;width:18px;height:18px;border-radius:50%;background:#0b2a6f;color:#fff;font-size:11px;font-weight:900;display:inline-flex;align-items:center;justify-content:center;margin-top:1px}
+.rc-how{color:#475266;margin-top:2px}
+.rc-note{font-size:12.5px;line-height:1.45}
+.rc-foot{margin-top:12px;font-size:10px;color:#8a92a0;text-align:center}
+@media print{
+  body *{visibility:hidden!important}
+  .rc,.rc *{visibility:visible!important}
+  .rc{position:fixed;left:0;top:0;width:100%;box-shadow:none;border-radius:0}
+  .rc-head{border-radius:0}
+}
 .ins-how{margin:18px 0 10px;padding:10px 12px;border-radius:12px;background:var(--night2);font-size:12.5px;line-height:1.45;color:#cfd3db}
 .ins-how summary{font-weight:800;cursor:pointer;color:var(--chalk)}
 .ins-how p{margin:8px 0 0}
@@ -318,15 +363,15 @@ select{font:inherit;color:var(--chalk);background:rgba(255,255,255,.08);border:1
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/htm@3.1.1/dist/htm.umd.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.50.0/dist/umd/supabase.js"></script>
-<script src="config.js?v=17"></script>
-<script src="logo.js?v=17"></script>
-<script src="logic.js?v=17"></script>
-<script src="lineup.js?v=17"></script>
-<script src="analytics.js?v=17"></script>
-<script src="insights.js?v=17"></script>
-<script src="app.js?v=17"></script>
+<script src="config.js?v=18"></script>
+<script src="logo.js?v=18"></script>
+<script src="logic.js?v=18"></script>
+<script src="lineup.js?v=18"></script>
+<script src="analytics.js?v=18"></script>
+<script src="insights.js?v=18"></script>
+<script src="app.js?v=18"></script>
 <script>
-window.CRU_VERSION = "17";
+window.CRU_VERSION = "18";
 if ("serviceWorker" in navigator) {
   // when a new version's helper takes over, reload once so the new screens show right away
   let reloaded = false;

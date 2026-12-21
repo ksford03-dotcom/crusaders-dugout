@@ -394,7 +394,7 @@
         : tab === "bat" ? html`<${Batting} ...${ctx} />`
         : tab === "depth" ? html`<${Depth} ...${ctx} />`
         : tab === "sched" ? html`<${Schedule} ...${ctx} />`
-        : tab === "insights" ? (window.CRU_INSIGHTS ? html`<${window.CRU_INSIGHTS.InsightsTab} ctx=${ctx} Splits=${Insights} />` : html`<${Notice} title="Insights didn't load">Reopen the app.<//>`)
+        : tab === "insights" ? (window.CRU_INSIGHTS ? html`<${window.CRU_INSIGHTS.InsightsTab} ctx=${ctx} Splits=${Insights} Sheet=${Sheet} />` : html`<${Notice} title="Insights didn't load">Reopen the app.<//>`)
         : html`<${Season} ...${ctx} />`;
     }
 

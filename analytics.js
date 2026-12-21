@@ -210,6 +210,168 @@
     return { list, apps, strikeSplit: { hi: { n: hi.length, rpi: rpi(hi) }, lo: { n: lo.length, rpi: rpi(lo) }, mid: { n: apps.length - hi.length - lo.length } } };
   }
 
+
+  /* ---------------- player development: what to work on ---------------- */
+  // adv: GameChanger season-export row (strings) for the kid, already combined across the seasons in view
+  const pctRank = (vals, v, hi) => { const a = vals.filter((x) => x != null && isFinite(x)); if (a.length < 2 || v == null) return 0.5; const below = a.filter((x) => (hi ? x < v : x > v)).length, eq = a.filter((x) => x === v).length; return (below + (eq - 1) / 2) / (a.length - 1); };
+  const zOf = (vals, v) => { const a = vals.filter((x) => x != null && isFinite(x)); const m = mean(a), s = sd(a) || 1; return v == null ? 0 : (v - m) / s; };
+  const P0 = (x) => `${Math.round(x * 100)}%`;
+
+  function hitterMetrics(h, adv) {
+    const n = (k) => (adv ? num(adv[k]) : null);
+    const pa = n("PA") || h.pa || 0;
+    const so = adv ? n("SO") : h.so, bb = adv ? (n("BB") || 0) + (n("HBP") || 0) : h.bb + h.hbp;
+    const ab = adv ? n("AB") : h.ab, hits = adv ? n("H") : h.h, tb = adv ? n("TB") : h.tb, s1 = adv ? n("1B") : h.s1;
+    return {
+      pa, so, kPct: pa ? so / pa : null, kLook: adv && so >= 4 ? (n("K-L") || 0) / so : null, kLookN: adv ? n("K-L") : null,
+      cPct: adv && n("C%") != null ? n("C%") / 100 : (ab ? (ab - so) / ab : null),
+      bbPct: pa ? bb / pa : null, obp: adv ? n("OBP") : h.obp, avg: adv ? n("AVG") : h.avg,
+      iso: ab ? (tb - hits) / ab : null, xbh: adv ? n("XBH") : h.d2 + h.d3 + h.hr,
+      qab: adv && n("QAB%") != null ? n("QAB%") / 100 : null, pspa: adv ? n("PS/PA") : null,
+      twoS: adv && n("2S+3%") != null ? n("2S+3%") / 100 : null, six: adv && n("6+%") != null ? n("6+%") / 100 : null,
+      risp: adv ? n("BA/RISP") : null, sb: adv ? n("SB") : h.sb, caught: adv ? (n("CS") || 0) + (n("PIK") || 0) : 0,
+      sbRate: (s1 + bb) ? (adv ? n("SB") : h.sb) / (s1 + bb) : null,
+    };
+  }
+
+  /* For each hitter: strengths, 1–3 things to work on (with how), and area meters.
+     Everything is relative to his own teammates with 15+ plate appearances. */
+  function hitterDevelopment(H, advById) {
+    const ids = H.list.map((x) => x.id);
+    const M = {}; H.list.forEach((h) => { M[h.id] = hitterMetrics(h, advById[h.id]); });
+    const regs = ids.filter((id) => M[id].pa >= 15);
+    const col = (k) => regs.map((id) => M[id][k]);
+    const avgOf = (k) => mean(col(k).filter((x) => x != null && isFinite(x)));
+    const out = {};
+    ids.forEach((id) => {
+      const m = M[id], z = (k) => zOf(col(k), m[k]), pr = (k, hi = true) => pctRank(col(k), m[k], hi);
+      const focus = [], strengths = [];
+      const small = m.pa < 15;
+      // strikeouts
+      const zk = z("kPct");
+      if (m.kPct != null && (zk >= 0.6 || m.kPct >= avgOf("kPct") + 0.07)) {
+        let how;
+        if (m.kLook != null && m.kLook >= 0.35) how = `${m.kLookN} of his ${m.so} strikeouts were looking. With two strikes, widen the zone and protect the plate: choke up, shorten up, foul off anything close.`;
+        else if (m.cPct != null && z("cPct") <= -0.6) how = `Mostly swing-and-miss (contact ${P0(m.cPct)} vs team ${P0(avgOf("cPct"))}). A shorter, quicker path to the ball: tee and short-toss work, barrel to ball out front.`;
+        else how = "Shorten up with two strikes and put the ball in play; at this level a ball in play reaches base far more often than a strikeout.";
+        if (m.pspa != null && z("pspa") >= 0.6) how += ` He sees a lot of pitches (${m.pspa.toFixed(1)} per trip, among the most on the team), so counts get deep: be ready to swing at a good strike one or two instead of falling behind.`;
+        focus.push({ key: "k", sev: Math.max(zk, 0.6), title: "Cut down the strikeouts", detail: `Strikes out in ${P0(m.kPct)} of trips to the plate (team ${P0(avgOf("kPct"))}).`, how });
+      }
+      // two-strike battles
+      if (m.twoS != null && z("twoS") <= -0.7) focus.push({ key: "2s", sev: -z("twoS"), title: "Battle with two strikes",
+        detail: `Extends the at-bat after two strikes (3+ more pitches) in ${P0(m.twoS)} of trips (team ${P0(avgOf("twoS"))}).`,
+        how: "Two-strike drill: two-strike count every rep, he has to foul it off or put it in play. Choke up, spread out, and react rather than swing big." });
+      // patience
+      if (m.pspa != null && z("pspa") <= -0.7 && z("bbPct") <= 0) focus.push({ key: "pat", sev: -z("pspa"), title: "Make the pitcher work",
+        detail: `Sees ${m.pspa.toFixed(1)} pitches per trip (team ${avgOf("pspa").toFixed(1)}) and walks in ${P0(m.bbPct)} (team ${P0(avgOf("bbPct"))}).`,
+        how: "Know the zone before the pitch: take anything not clearly a strike early in the count. Youth pitchers walk a lot of hitters who make them throw strikes." });
+      // quality at-bats
+      if (m.qab != null && z("qab") <= -0.8) focus.push({ key: "qab", sev: -z("qab"), title: "More quality at-bats",
+        detail: `${P0(m.qab)} of his trips were quality at-bats (team ${P0(avgOf("qab"))}).`,
+        how: "Win the at-bat even without a hit: work a walk, see 6+ pitches, hit it hard, or move the runner. Track it in practice at-bats." });
+      // runners in scoring position
+      if (m.risp != null && m.avg != null && m.avg - m.risp >= 0.08 && !small) focus.push({ key: "risp", sev: (m.avg - m.risp) * 8, title: "Deliver with runners on 2nd and 3rd",
+        detail: `Hits ${fmt3(m.risp)} with runners in scoring position vs ${fmt3(m.avg)} overall.`,
+        how: "Same swing, smaller goal: hit it hard somewhere. Run situational rounds in practice (runner on 2nd, 1 out) so it feels normal." });
+      // power
+      if (m.iso != null && z("iso") <= -0.8 && (m.cPct == null || z("cPct") > -0.5)) focus.push({ key: "pow", sev: -z("iso"), title: "Drive the ball",
+        detail: `${m.xbh || 0} extra-base hit${m.xbh === 1 ? "" : "s"}; ISO ${fmt3(m.iso)} (team ${fmt3(avgOf("iso"))}). He makes contact, so the next step is hitting it harder.`,
+        how: "Line drives into the gaps: hips and legs into the swing, finish high. Medicine-ball rotational throws and gap-to-gap tee work." });
+      // baserunning
+      if (m.caught >= 3) focus.push({ key: "run", sev: 0.7 + 0.1 * m.caught, title: "Sharper baserunning",
+        detail: `Caught stealing or picked off ${m.caught} times.`,
+        how: "Read the pitcher before going: get back on any look or step toward the bag, and go on first movement to the plate, not on a guess." });
+      else if (m.sbRate != null && z("sbRate") <= -0.9 && m.obp != null && z("obp") > -0.5) focus.push({ key: "go", sev: -z("sbRate") * 0.8, title: "Take more bases",
+        detail: `Steals in ${P0(m.sbRate)} of his times on first (team ${P0(avgOf("sbRate"))}).`,
+        how: "With steals and leadoffs allowed, every base counts: work on jumps and reading the catcher's throw." });
+      // general on-base, only if nothing more specific came up
+      if (!focus.length && m.obp != null && z("obp") <= -0.8) focus.push({ key: "obp", sev: -z("obp"), title: "Get on base more",
+        detail: `On base ${fmt3(m.obp)} (team ${fmt3(avgOf("obp"))}).`, how: "Pick one: fewer chases, more two-strike fight, or more hard contact. A walk counts the same as a single here." });
+      focus.sort((a, b) => b.sev - a.sev);
+      // strengths
+      const st = (cond, sev, title, detail) => { if (cond) strengths.push({ sev, title, detail }); };
+      st(m.obp != null && z("obp") >= 0.6, z("obp"), "Gets on base", `${fmt3(m.obp)} on-base, ${m.obp >= Math.max(...col("obp").filter(isFinite)) ? "best on the team" : "well above the team"}.`);
+      st(m.kPct != null && zk <= -0.7, -zk, "Tough to strike out", `Strikes out in only ${P0(m.kPct)} of trips.`);
+      st(m.iso != null && z("iso") >= 0.7, z("iso"), "Hits for power", `${m.xbh} extra-base hits, ISO ${fmt3(m.iso)}.`);
+      st(m.bbPct != null && z("bbPct") >= 0.7, z("bbPct"), "Draws walks", `Walks or gets hit in ${P0(m.bbPct)} of trips.`);
+      st(m.pspa != null && z("pspa") >= 0.8 && zk < 0.6, z("pspa"), "Works the count", `Sees ${m.pspa.toFixed(1)} pitches per trip.`);
+      st(m.qab != null && z("qab") >= 0.8, z("qab"), "Quality at-bats", `${P0(m.qab)} quality at-bats.`);
+      st(m.sbRate != null && z("sbRate") >= 0.7 && m.caught <= 1, z("sbRate"), "Pressure on the bases", `${m.sb} steals${m.caught ? `, caught ${m.caught}` : ", never caught"}.`);
+      st(m.risp != null && m.avg != null && m.risp - m.avg >= 0.08 && m.risp >= 0.4, (m.risp - m.avg) * 6, "Clutch with runners on", `Hits ${fmt3(m.risp)} with runners in scoring position.`);
+      strengths.sort((a, b) => b.sev - a.sev);
+      // area meters for report cards (0 = lowest on team, 1 = highest)
+      const disc = [pr("bbPct"), m.pspa != null ? pr("pspa") : null, m.qab != null ? pr("qab") : null].filter((x) => x != null);
+      const runV = m.sbRate != null ? Math.max(0, pr("sbRate") - 0.12 * Math.max(0, m.caught - 1)) : null;
+      const areas = [
+        ["Getting on base", pr("obp")], ["Making contact", m.cPct != null ? pr("cPct") : pr("kPct", false)], ["Power", pr("iso")],
+        ["Plate discipline", disc.length ? mean(disc) : null], ["Baserunning", runV],
+      ].filter((a) => a[1] != null).map(([label, v]) => ({ label, v, word: v >= 0.67 ? "Strength" : v >= 0.34 ? "Solid" : "Growth area" }));
+      // every kid gets at least one thing to work on: his lowest area, framed as the next step
+      if (!focus.length && areas.length) {
+        const low = [...areas].sort((a, b) => a.v - b.v)[0];
+        const NEXT = {
+          "Getting on base": () => ({ title: "Next step: get on base even more", detail: `On base ${fmt3(m.obp)}; the team's best is ${fmt3(Math.max(...col("obp").filter(isFinite)))}.`, how: "Pick the at-bats that got away (chases, early weak contact) and turn them into walks or hard contact." }),
+          "Making contact": () => ({ title: "Next step: fewer strikeouts", detail: `Strikes out in ${P0(m.kPct)} of trips (team ${P0(avgOf("kPct"))}).`, how: "Shorten up with two strikes; put the ball in play and make the defense work." }),
+          "Power": () => ({ title: "Next step: drive the ball", detail: `${m.xbh || 0} extra-base hits, ISO ${fmt3(m.iso)} (team ${fmt3(avgOf("iso"))}).`, how: "Line drives into the gaps: legs and hips into the swing. Gap-to-gap tee work and rotational med-ball throws." }),
+          "Plate discipline": () => ({ title: "Next step: make the pitcher work", detail: `Walks in ${P0(m.bbPct)} of trips (team ${P0(avgOf("bbPct"))})${m.pspa != null ? `, sees ${m.pspa.toFixed(1)} pitches per trip (team ${avgOf("pspa").toFixed(1)})` : ""}.`, how: "Take early pitches that aren't clearly strikes. Youth pitchers walk hitters who make them throw strikes." }),
+          "Baserunning": () => (m.caught >= 2 ? { title: "Next step: sharper reads on the bases", detail: `Caught or picked off ${m.caught} times with ${m.sb} steals.`, how: "Read the pitcher before going: go on first movement to the plate." }
+            : { title: "Next step: take more bases", detail: `${m.sb} steals; steals in ${P0(m.sbRate)} of times on first (team ${P0(avgOf("sbRate"))}).`, how: "Better jumps: watch the pitcher's front foot and go on first move to the plate." }),
+        };
+        if (NEXT[low.label]) focus.push({ key: "next", sev: 0, ...NEXT[low.label]() });
+      }
+      out[id] = { m, focus: focus.slice(0, 3), strengths: strengths.slice(0, 3), areas, small };
+    });
+    return out;
+  }
+
+  /* Pitchers: lines from the box scores (P) plus the export (strike %, first-pitch strikes…) */
+  function pitcherDevelopment(P, advById) {
+    const L = P.list.filter((x) => !isGuest(x.id));
+    const M = {};
+    L.forEach((x) => {
+      const a = advById[x.id] || {}, n = (k) => num(a[k]);
+      M[x.id] = { ip: x.ipN, sPct: x.sPct != null ? x.sPct : (n("S%") != null ? n("S%") / 100 : null), fps: n("FPS%") != null ? n("FPS%") / 100 : null,
+        bbInn: x.bbInn, pInn: x.pInn, r6: x.raInn != null ? x.raInn * 6 : null, kbb: x.kbb, so: x.so, bb: x.bb,
+        sbInn: n("SB") != null && x.ipN ? n("SB") / x.ipN : null, sbN: n("SB"), hbp: n("HBP"), wp: n("WP"), baa: n("BAA"),
+        clean: n("123INN"), zeroBB: n("0BBINN"), loo: n("LOO") };
+    });
+    const regs = L.filter((x) => x.ipN >= 3).map((x) => x.id);
+    const col = (k) => regs.map((id) => M[id][k]);
+    const avgOf = (k) => mean(col(k).filter((v) => v != null && isFinite(v)));
+    const out = {};
+    L.forEach((x) => {
+      const m = M[x.id], pr = (k, hi = true) => pctRank(col(k), m[k], hi), focus = [], strengths = [];
+      const small = x.ipN < 3;
+      if (m.sPct != null && m.sPct < 0.55) focus.push({ sev: (0.6 - m.sPct) * 10, title: "Throw more strikes",
+        detail: `${P0(m.sPct)} strikes (staff ${P0(avgOf("sPct"))}). Our outings at 60%+ strikes gave up about half the runs of outings under 50%.`,
+        how: "Bullpens with a strike goal (6 of 10), pitch to a target, and trust the defense: let them hit it." });
+      if (m.fps != null && m.fps < 0.5) focus.push({ sev: (0.55 - m.fps) * 8, title: "Win the first pitch",
+        detail: `First-pitch strikes ${P0(m.fps)} (staff ${P0(avgOf("fps"))}).`,
+        how: "Strike one is the most important pitch: start every bullpen hitter with a fastball for a strike, middle of the zone." });
+      if (m.bbInn != null && m.bbInn > 1 && !(m.sPct != null && m.sPct < 0.55)) focus.push({ sev: m.bbInn, title: "Fewer walks",
+        detail: `${m.bbInn.toFixed(1)} walks per inning.`, how: "When behind in the count, take a little off and throw it over: a ball in play beats a walk." });
+      if (m.sbInn != null && m.sbInn >= 2) focus.push({ sev: m.sbInn / 2, title: "Control the running game",
+        detail: `${m.sbN} steals allowed in ${x.ip} innings.`, how: "Quicker to the plate from the stretch, vary how long he holds the ball, and look runners back." });
+      if (m.pInn != null && m.pInn > 24 && !focus.length) focus.push({ sev: (m.pInn - 20) / 5, title: "Be more efficient",
+        detail: `${Math.round(m.pInn)} pitches per inning (staff ${Math.round(avgOf("pInn"))}).`, how: "Attack hitters early in the count; aim for outs in three pitches or fewer." });
+      if ((m.hbp || 0) >= 3 && focus.length < 3) focus.push({ sev: 0.5, title: "Command inside", detail: `Hit ${m.hbp} batters.`, how: "Work both sides of the plate in bullpens with a hitter standing in." });
+      focus.sort((a, b) => b.sev - a.sev);
+      if (m.sPct != null && m.sPct >= 0.6) strengths.push({ sev: m.sPct, title: "Throws strikes", detail: `${P0(m.sPct)} strikes.` });
+      if (m.fps != null && m.fps >= 0.6) strengths.push({ sev: m.fps, title: "Gets ahead", detail: `First-pitch strikes ${P0(m.fps)}.` });
+      if (m.bbInn != null && m.bbInn <= 0.5 && x.ipN >= 3) strengths.push({ sev: 1 - m.bbInn, title: "Doesn't walk hitters", detail: `${m.bbInn.toFixed(2)} walks per inning.` });
+      if (m.r6 != null && regs.length > 1 && pr("r6", false) >= 0.67 && x.ipN >= 4) strengths.push({ sev: 1, title: "Keeps runs off the board", detail: `${m.r6.toFixed(1)} runs per 6 innings.` });
+      if ((m.clean || 0) >= 3) strengths.push({ sev: 0.5, title: "Quick innings", detail: `${m.clean} 1-2-3 innings.` });
+      strengths.sort((a, b) => b.sev - a.sev);
+      const areas = [
+        ["Throwing strikes", m.sPct != null ? pr("sPct") : null], ["Getting ahead", m.fps != null ? pr("fps") : null],
+        ["Limiting walks", m.bbInn != null ? pr("bbInn", false) : null], ["Efficiency", m.pInn != null ? pr("pInn", false) : null],
+        ["Keeping runs off", m.r6 != null ? pr("r6", false) : null],
+      ].filter((a) => a[1] != null).map(([label, v]) => ({ label, v, word: v >= 0.67 ? "Strength" : v >= 0.34 ? "Solid" : "Growth area" }));
+      out[x.id] = { m, focus: focus.slice(0, 3), strengths: strengths.slice(0, 3), areas, small, line: x };
+    });
+    return out;
+  }
+
   /* ---------------- takeaways: the few things a coach should act on ---------------- */
   function takeaways(games, nameOf, ratings) {
     const T = team(games), out = [];
@@ -271,7 +433,7 @@
   const ord = (n) => { n = Math.round(n); const s = ["th", "st", "nd", "rd"], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); };
   const fmt3 = (x) => (x == null || !isFinite(x) ? "–" : x >= 1 ? x.toFixed(3) : x.toFixed(3).replace(/^0/, ""));
 
-  const api = { team, gameLine, winsVsLosses, byInning, hitterLines, lineupCheck, eyeTest, traitCompare, pitcherLines, takeaways, outsOf, ipText, fmt3, ord, mean, LINE_METRICS };
+  const api = { hitterDevelopment, pitcherDevelopment, team, gameLine, winsVsLosses, byInning, hitterLines, lineupCheck, eyeTest, traitCompare, pitcherLines, takeaways, outsOf, ipText, fmt3, ord, mean, LINE_METRICS };
   root.CRU_AN = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof self !== "undefined" ? self : globalThis);
