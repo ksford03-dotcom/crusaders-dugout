@@ -376,6 +376,7 @@
         ${sheet === "suggest" && g && html`<${SuggestSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "ratings" && team && html`<${RatingsSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "stats" && team && html`<${StatsSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
+        ${sheet && sheet.player && team && html`<${PlayerSheet} ...${ctx} pid=${sheet.player} onClose=${() => setSheet(null)} />`}
       </div>`;
   }
 
@@ -988,7 +989,7 @@
       const label = (draft.label || "").trim() || "Imported stats";
       const id = label.toLowerCase().replace(/[^a-z0-9]+/g, "-");
       const players = {}, show = {};
-      draft.pairs.forEach((x) => { if (x.choice) { players[x.choice] = x.row.counts; show[x.choice] = x.row.show; } });
+      draft.pairs.forEach((x) => { if (x.choice) { players[x.choice] = x.row.counts; show[x.choice] = { ...x.row.show, Number: x.row.number, Name: `${x.row.first} ${x.row.last}`.trim() }; } });
       const season = { id, label, weight: draft.current ? 1 : 0.7, roeTracked: draft.parsed.roeTracked, importedAt: new Date().toISOString(), players, show };
       setStats((st) => ({ ...st, seasons: [...((st && st.seasons) || []).filter((x) => x.id !== id), season] }));
       say(`${label}: ${Object.keys(players).length} players' stats saved`);
@@ -1047,6 +1048,118 @@
   }
 
   /* ============================================================ */
+  /*  Player stats (Season tab) and one player's page              */
+  /* ============================================================ */
+  const STAT_COLS = [
+    ["PA", "PA"], ["AVG", "AVG"], ["OBP", "OBP"], ["OPS", "OPS"], ["R", "R"], ["RBI", "RBI"],
+    ["SB", "SB"], ["BB", "BB"], ["SO", "SO"], ["XBH", "XBH"], ["QAB%", "QAB%"], ["C%", "C%"],
+  ];
+  const statNum = (v) => { const n = parseFloat(String(v == null ? "" : v).replace(/[^0-9.\-]/g, "")); return isFinite(n) ? n : null; };
+
+  function PlayerStats({ team, stats, setSheet }) {
+    const seasons = (stats && stats.seasons) || [];
+    const [sid, setSid] = useState(null);
+    const [sort, setSort] = useState({ col: "OBP", dir: -1 });
+    if (!seasons.length) {
+      return html`<div className="sec-t">Player stats</div><div className="dim small">No stats yet. Import a GameChanger export from Setup → GameChanger stats.</div>`;
+    }
+    const se = seasons.find((x) => x.id === sid) || seasons[seasons.length - 1];
+    const show = se.show || {};
+    const rows = team.roster.map((p) => ({ p, st: show[p.id] || null }));
+    const v = (r) => (r.st ? statNum(r.st[sort.col]) : null);
+    rows.sort((a, b) => {
+      const x = v(a), y = v(b);
+      if (x == null && y == null) return 0;
+      if (x == null) return 1;
+      if (y == null) return -1;
+      return (x - y) * sort.dir;
+    });
+    const clickCol = (c) => setSort((o) => (o.col === c ? { col: c, dir: -o.dir } : { col: c, dir: -1 }));
+    return html`
+      <div className="sec-t row" style=${{ justifyContent: "space-between" }}>
+        <span>Player stats</span>
+        ${seasons.length > 1 ? html`<span className="row" style=${{ gap: 4 }}>${seasons.map((x) => html`<button key=${x.id} className=${"chip sm" + (x.id === se.id ? " on" : "")} onClick=${() => setSid(x.id)}>${x.label}</button>`)}</span>` : html`<span className="dim small">${se.label}</span>`}
+      </div>
+      <div className="stwrap">
+        <table className="stbl">
+          <thead><tr>
+            <th className="stick">Player</th>
+            ${STAT_COLS.map(([k, l]) => html`<th key=${k} className=${sort.col === k ? "on" : ""} onClick=${() => clickCol(k)}>${l}${sort.col === k ? (sort.dir < 0 ? "▾" : "▴") : ""}</th>`)}
+          </tr></thead>
+          <tbody>
+            ${rows.map(({ p, st }) => html`<tr key=${p.id} onClick=${() => setSheet({ player: p.id })} className=${st ? "" : "faded"}>
+              <td className="stick">${p.name}</td>
+              ${STAT_COLS.map(([k]) => html`<td key=${k}>${st && st[k] != null && st[k] !== "-" ? st[k] : "–"}</td>`)}
+            </tr>`)}
+          </tbody>
+        </table>
+      </div>
+      <div className="dim small" style=${{ marginTop: 4 }}>Tap a column to sort, a player for everything on him. Scroll sideways for more.${se.roeTracked ? "" : " Errors weren't scored this season, so reaching on an error counts as a hit."}</div>`;
+  }
+
+  const DETAIL = [
+    ["Games and plate appearances", ["GP", "PA", "AB", "R", "RBI", "LOB"]],
+    ["Hitting", ["H", "1B", "2B", "3B", "HR", "XBH", "TB", "AVG", "OBP", "SLG", "OPS", "BA/RISP", "2OUTRBI"]],
+    ["Plate approach", ["BB", "HBP", "SO", "K-L", "BB/K", "C%", "QAB", "QAB%", "PS/PA", "2S+3%", "6+%", "SAC"]],
+    ["Running", ["SB", "CS", "PIK"]],
+  ];
+  const LABEL = { "K-L": "K looking", "C%": "Contact %", "QAB%": "Quality AB %", "PS/PA": "Pitches/PA", "2S+3%": "Battles with 2 strikes %", "6+%": "6+ pitch ABs %", "BA/RISP": "AVG, runners on 2nd/3rd", "2OUTRBI": "2-out RBI", "LOB": "Left on base", "TB": "Total bases" };
+
+  function PlayerSheet({ team, stats, ratings, g, pid, setSheet, onClose }) {
+    const p = team.roster.find((x) => x.id === pid);
+    if (!p) return null;
+    const seasons = (stats && stats.seasons) || [];
+    const r = (ratings && ratings[pid]) || {};
+    // what the model expects from him this season
+    const pooled = L.pooledCounts(seasons), base = L.teamBase(pooled);
+    const center = L.centers(team.roster.map((x) => (ratings && ratings[x.id]) || {}));
+    const st = L.combineSeasons(seasons, pid);
+    const prof = L.blendStats(L.profileFromRatings(r, {}, base, center), st);
+    const pct = (x) => `${Math.round(x * 100)}%`;
+    const reach = prof.bb + prof.roe + prof.s1 + prof.s2 + prof.s3 + prof.hr;
+    const statShare = st && st.pa ? st.pa / (st.pa + 60) : 0;
+    const run = L.runner(r, st, pooled, center);
+    return html`<${Sheet} title=${p.name} onClose=${onClose} tall>
+      <div className="panel" style=${{ marginBottom: 10 }}>
+        <div className="sec-t" style=${{ marginTop: 0 }}>Projected per plate appearance</div>
+        <div className="kv">
+          <span>Reaches base</span><b>${pct(reach)}</b>
+          <span>Walk or HBP</span><b>${pct(prof.bb)}</b>
+          <span>Strikes out</span><b>${pct(prof.k)}</b>
+          <span>Extra-base hit</span><b>${pct(prof.s2 + prof.s3 + prof.hr)}</b>
+          <span>Runs on the bases</span><b>${run.goMult >= 1.15 ? "more than most" : run.goMult <= 0.85 ? "less than most" : "about average"}</b>
+        </div>
+        <div className="dim small" style=${{ marginTop: 6 }}>${st ? `About ${Math.round(statShare * 100)}% from his stats, ${100 - Math.round(statShare * 100)}% from your ratings. The stats count more as he piles up at-bats.` : "From your ratings only: no stats for him yet."}</div>
+      </div>
+
+      <div className="sec-t">Your ratings</div>
+      <div className="kv">
+        ${L.TRAITS.map(([k, l]) => html`<${React.Fragment} key=${k}><span>${l}</span><b>${L.num(r[k]) || "–"}</b><//>`)}
+      </div>
+      ${r.aggressive || r.vsSlow ? html`<div className="dim small" style=${{ marginTop: 4 }}>${[r.aggressive ? "Aggressive runner" : "", r.vsSlow ? "Struggles vs slow pitching" : ""].filter(Boolean).join(" · ")}</div>` : null}
+      ${r.notes ? html`<div className="small" style=${{ marginTop: 6, lineHeight: 1.45 }}>${r.notes}</div>` : null}
+      <button className="chip sm" style=${{ marginTop: 8 }} onClick=${() => setSheet("ratings")}>Edit ratings</button>
+
+      ${seasons.map((se) => {
+        const s0 = (se.show || {})[pid];
+        if (!s0) return null;
+        return html`<div key=${se.id}>
+          <div className="sec-t">${se.label}${s0.Number ? html` <span className="dim small">#${s0.Number}</span>` : null}</div>
+          ${DETAIL.map(([title, cols]) => {
+            const have = cols.filter((c) => s0[c] != null && s0[c] !== "" && s0[c] !== "-");
+            if (!have.length) return null;
+            return html`<div key=${title} style=${{ marginBottom: 8 }}>
+              <div className="dim small" style=${{ fontWeight: 700, marginBottom: 2 }}>${title}</div>
+              <div className="kv">${have.map((c) => html`<${React.Fragment} key=${c}><span>${LABEL[c] || c}</span><b>${s0[c]}</b><//>`)}</div>
+            </div>`;
+          })}
+        </div>`;
+      })}
+      ${!seasons.some((se) => (se.show || {})[pid]) ? html`<div className="dim small" style=${{ marginTop: 10 }}>No GameChanger stats for him yet.</div>` : null}
+    <//>`;
+  }
+
+  /* ============================================================ */
   /*  Season: scores, record, sit totals                           */
   /* ============================================================ */
   function Season(ctx) {
@@ -1074,6 +1187,7 @@
           </div>`;
         })}
       </div>
+      <${PlayerStats} ...${ctx} />
       <div className="sec-t">Sit totals <span className="dim small">(final games only)</span></div>
       <div className="slist">
         ${sorted.map((p) => html`<div key=${p.id} className="trow"><span className="nm">${p.name}</span>${missed(p.id) ? html`<span className="dim small">${missed(p.id)} missed</span>` : null}<b>${sits(p.id)}</b><span className="dim small">sat</span></div>`)}

@@ -506,6 +506,10 @@
     return rows;
   }
 
+  /* the export's columns kept for display, in the order the stats screen shows them */
+  const SHOW_COLS = ["GP", "PA", "AB", "H", "1B", "2B", "3B", "HR", "R", "RBI", "BB", "HBP", "SO", "K-L", "SB", "CS", "PIK",
+    "AVG", "OBP", "SLG", "OPS", "QAB", "QAB%", "C%", "BB/K", "PS/PA", "2S+3%", "6+%", "BA/RISP", "LOB", "2OUTRBI", "XBH", "TB", "SAC", "ROE"];
+
   /* → {players: [{number, first, last, counts, show}], roeTracked, team} or {error} */
   function parseGcStats(text) {
     const rows = parseCSV(text);
@@ -536,7 +540,7 @@
       counts.onFirst = counts.s1 + counts.bb + counts.roe + n(r, "FC");
       teamRoe += counts.roe + n(r, "FC");
       const show = {};
-      ["AVG", "OBP", "OPS", "QAB%", "C%", "BB/K", "PS/PA"].forEach((h) => { if (col[h] != null) show[h] = r[col[h]]; });
+      SHOW_COLS.forEach((h) => { if (col[h] != null && r[col[h]] !== "") show[h] = r[col[h]]; });
       if (counts.pa > 0) players.push({ number: num0, first, last, counts, show });
     }
     if (!players.length) return { error: "No players with plate appearances in that file." };
@@ -578,7 +582,7 @@
     enforceUnique, enforceUniqueGame, setPosIn, copyInning, copyForward, addInningCopy, dropInning,
     fillInning, autoRotate, addInning, candidates, nextUp, coverSpot, setOutIn, bringInTo,
     inningAudit, gameStatus, seasonBenchSeed, resultOf, record, moveInList, lineupText, orderedRoster,
-    parseICS, classifyEvent, planImport, fmtTime, parseCSV, parseGcStats, matchStatsToRoster,
+    parseICS, classifyEvent, planImport, fmtTime, parseCSV, parseGcStats, matchStatsToRoster, SHOW_COLS,
   };
   root.CRU = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;

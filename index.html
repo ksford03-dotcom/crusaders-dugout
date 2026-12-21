@@ -203,6 +203,16 @@ input:focus,button:focus-visible{outline:2px solid var(--blue);outline-offset:1p
 .segb.sm{min-width:30px;padding:5px 6px;font-size:13px}
 .notes{width:100%;font:inherit;color:var(--chalk);background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.18);border-radius:6px;padding:7px 9px;resize:vertical}
 select{font:inherit;color:var(--chalk);background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.18);border-radius:6px;padding:6px;max-width:48%}
+.stwrap{overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:8px;border:1px solid rgba(255,255,255,.12)}
+.stbl{border-collapse:collapse;font-size:12px;white-space:nowrap;min-width:100%}
+.stbl th,.stbl td{padding:7px 8px;text-align:right;border-bottom:1px solid rgba(255,255,255,.07)}
+.stbl th{font-size:10px;color:var(--line);font-weight:800;cursor:pointer;background:var(--night2);position:sticky;top:0}
+.stbl th.on{color:var(--blue)}
+.stbl .stick{position:sticky;left:0;text-align:left;background:var(--night2);font-weight:800;z-index:1;max-width:130px;overflow:hidden;text-overflow:ellipsis}
+.stbl th.stick{z-index:2}
+.stbl tbody tr{cursor:pointer}.stbl tbody tr:active td{background:rgba(47,107,232,.18)}
+.kv{display:grid;grid-template-columns:1fr auto;gap:3px 12px;font-size:13px}
+.kv span{color:var(--line)}.kv b{text-align:right;font-variant-numeric:tabular-nums}
 .card{white-space:pre-wrap;font:600 12px/1.4 ui-monospace,Menlo,Consolas,monospace;background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.12);border-radius:8px;padding:10px;color:var(--chalk)}
 </style>
 <div id="root"></div>
