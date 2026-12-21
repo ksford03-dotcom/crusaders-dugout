@@ -1,5 +1,5 @@
 /* Crusaders Dugout Manager — batting order engine.
-   Coach ratings (and, later, GameChanger stats) → each hitter's odds per plate
+   GameChanger stats (regressed to the team average) → each hitter's odds per plate
    appearance → simulate thousands of games → search for the order that scores
    the most, inside the coach's rules (pins, rotation, protecting nervous hitters).
    Pure logic: no DOM. Loaded as window.CRU_LINEUP and by tests via require(). */
@@ -331,7 +331,19 @@
       if (s >= n - 3 && rules.bottomBan.has(p)) return false;
       if (s >= 2 && s <= 4 && rules.heartBan.has(p)) return false;
     }
-    return true;
+    return !rules.bal || balancedOk(order, rules.bal);
+  }
+  /* "Strength throughout": the order is a circle (it keeps wrapping), so
+     - every stretch of (gap + 1) hitters includes one of the top-tier bats, and
+     - no two bottom-tier bats hit back to back. */
+  function balancedOk(order, bal) {
+    const n = order.length;
+    for (let s = 0; s < n; s++) {
+      if (bal.C.has(order[s]) && bal.C.has(order[(s + 1) % n])) return false;
+    }
+    let run = 0, worst = 0;
+    for (let k = 0; k < 2 * n; k++) { if (bal.A.has(order[k % n])) run = 0; else { run++; worst = Math.max(worst, run); } }
+    return worst <= bal.gap;
   }
 
   /* best-first fill that respects the rules: backtracks if a greedy pick
@@ -341,9 +353,18 @@
     const used = new Set();
     Object.entries(rules.pins).forEach(([s, p]) => { slots[+s] = p; used.add(p); });
     const byValue = values.map((v, i) => i).filter((i) => !used.has(i)).sort((a, b) => values[b] - values[a]);
-    const ok = (p, s) => !(s >= n - 3 && rules.bottomBan.has(p)) && !(s >= 2 && s <= 4 && rules.heartBan.has(p));
+    const ok = (p, s) => {
+      if (s >= n - 3 && rules.bottomBan.has(p)) return false;
+      if (s >= 2 && s <= 4 && rules.heartBan.has(p)) return false;
+      const bal = rules.bal;
+      if (bal) {
+        if (s > 0 && bal.C.has(p) && bal.C.has(slots[s - 1])) return false;
+        if (!bal.A.has(p)) { let run = 1; for (let k = s - 1; k >= 0 && slots[k] >= 0 && !bal.A.has(slots[k]); k--) run++; if (run > bal.gap) return false; }
+      }
+      return true;
+    };
     const fill = (s, left) => {
-      if (s === n) return true;
+      if (s === n) return !rules.bal || balancedOk(slots, rules.bal);
       if (slots[s] >= 0) return fill(s + 1, left);
       for (const p of left) {
         if (!ok(p, s)) continue;
@@ -360,13 +381,35 @@
     return slots;
   }
 
+  /* The Book (Tango, Lichtman & Dolphin): best three hitters bat 1, 2 and 4 — the on-base
+     specialist leads off, the most power hits 4th, the other goes 2nd; the 4th-best bats 5th,
+     the 5th-best bats 3rd; the rest in descending order. Pins and rotation are honored by
+     the search afterwards. */
+  function bookOrder(H) {
+    const n = H.length;
+    const rank = H.map((h, i) => i).sort((a, b) => H[b].value - H[a].value);
+    const top = rank.slice(0, Math.min(3, n));
+    const obpOf = (i) => H[i].obp, powOf = (i) => H[i].pow;
+    const lead = [...top].sort((a, b) => obpOf(b) - obpOf(a))[0];
+    const clean = top.filter((i) => i !== lead).sort((a, b) => powOf(b) - powOf(a))[0];
+    const two = top.find((i) => i !== lead && i !== clean);
+    const order = new Array(n).fill(-1);
+    const put = (slot, i) => { if (i != null && slot < n) order[slot] = i; };
+    put(0, lead); put(1, two); put(3, clean); put(4, rank[3]); put(2, rank[4]);
+    const rest = rank.filter((i) => !order.includes(i));
+    for (let s = 0; s < n; s++) if (order[s] < 0) order[s] = rest.shift();
+    return order;
+  }
+
   const tick = () => new Promise((r) => setTimeout(r, 0));
 
   /* hill-climb on swaps with common random numbers; yields to the page */
   async function search(H, rules, opt, seed0) {
     const n = H.length;
     const values = H.map((h) => h.value);
-    let best = seedOrder(values, rules, n);
+    // research-based starting order when one is given (and legal); otherwise best-first under the rules
+    const seedOrd = rules.seed && feasible(rules.seed, rules) ? rules.seed.slice() : seedOrder(values, rules, n);
+    let best = seedOrd.slice();
     const seedOk = feasible(best, rules);
     const evalOpts = { ...opt, games: opt.searchGames || 2500, seed: seed0 };
     const minGain = opt.minGain == null ? 0.02 : opt.minGain;   // smaller gains are simulation noise
@@ -385,11 +428,10 @@
       }
       if (!improved) break;
     }
-    // keep the common-sense order unless a long run confirms the change
-    const seedOrd = seedOrder(values, rules, n);
+    // keep the research-based order unless a long run says the change is clearly better than noise
     if (best.join() !== seedOrd.join()) {
-      const big = { ...opt, games: opt.confirmGames || 12000, seed: seed0 + 99 };
-      if (simulate(H, best, big) < simulate(H, seedOrd, big) + (opt.confirmGain == null ? 0.02 : opt.confirmGain)) best = seedOrd;
+      const big = { ...opt, games: opt.confirmGames || 20000, seed: seed0 + 99 };
+      if (simulate(H, best, big) < simulate(H, seedOrd, big) + (opt.confirmGain == null ? 0.05 : opt.confirmGain)) best = seedOrd;
     }
     return best;
   }
@@ -400,62 +442,62 @@
   /* players: [{id, name}] available for this game, in the current order.
      ratings: {id: {...}}. game: {innings, runLimit, slowPitcher}.
      settings: {pins: {id: slotIndex}, rotate: bool, protect: bool, pastGames: [...]} */
-  async function recommend(players, ratings, game, settings, opt) {
+  async function recommend(players, _ratingsIgnored, game, settings, opt) {
     opt = opt || {};
     settings = settings || {};
+    game = game || {};
     const n = players.length;
     if (n < 2) return null;
     const seasons = settings.seasons || [];
     const pooled = pooledCounts(seasons);
     const base = teamBase(pooled);
-    const center = centers(players.map((pl) => (ratings && ratings[pl.id]) || {}));
+    // stats only: every kid starts at the team average and his own numbers take over as he piles up plate appearances
     const H = players.map((pl) => {
-      const r = (ratings && ratings[pl.id]) || {};
       const st = combineSeasons(seasons, pl.id);
-      let p = blendStats(profileFromRatings({ ...r, vsSlow: false }, game, base, center), st);
-      if (game && game.slowPitcher && r.vsSlow) p = slowDent(p);
+      const p = blendStats(profileFromRatings({}, {}, base, {}), st);
       const raw = combineSeasons(seasons.map((x) => ({ ...x, weight: 1 })), pl.id);   // real counts, for display
-      return { id: pl.id, name: pl.name, r, st, raw, p, run: runner(r, st, pooled, center), value: wobaLike(p) + 0.03 * zAt(r, "speed", center) + 0.02 * zAt(r, "smarts", center) };
+      const run = runner({}, st, pooled, {});
+      return { id: pl.id, name: pl.name, r: {}, st, raw, p, run, value: wobaLike(p) + 0.03 * ((run.goMult || 1) - 1),
+        obp: p.bb + p.roe + p.s1 + p.s2 + p.s3 + p.hr, pow: p.s2 + 2 * p.s3 + 3 * p.hr };
     });
-    const C = compile(H.map((h) => ({ p: h.p, run: h.run })));
-    C.forEach((c, i) => (c.value = H[i].value));
+    const Cc = compile(H.map((h) => ({ p: h.p, run: h.run })));
+    Cc.forEach((c, i) => (c.value = H[i].value));
     const idx = Object.fromEntries(players.map((p, i) => [p.id, i]));
 
     const pins = {};
     Object.entries(settings.pins || {}).forEach(([id, slot]) => { if (idx[id] != null && slot >= 0 && slot < n) pins[slot] = idx[id]; });
     const due = settings.rotate ? dueForRotation(players, settings.pastGames || []) : new Set();
     const bottomBan = new Set([...due].map((id) => idx[id]).filter((x) => x != null));
-    const heartBan = new Set(settings.protect ? H.map((h, i) => (num(h.r.comfort) != null && num(h.r.comfort) <= 2 ? i : -1)).filter((i) => i >= 0) : []);
-    // never ask for more than the order can give
-    if (heartBan.size > n - 3) heartBan.clear();
     if (bottomBan.size > n - 3) bottomBan.clear();
+
+    // tiers by projected value: top third, bottom quarter
+    const ranked = H.map((h, i) => i).sort((a, b) => H[b].value - H[a].value);
+    const kA = Math.max(2, Math.round(n / 3)), kC = Math.max(1, Math.floor(n / 4));
+    const bal = { A: new Set(ranked.slice(0, kA)), C: new Set(ranked.slice(n - kC)), gap: Math.ceil((n - kA) / kA) };
+    const style = settings.style === "max" ? "max" : "balanced";
 
     const sim = { innings: game.innings || 4, runLimit: game.runLimit || 0, searchGames: opt.searchGames, passes: opt.passes, minGain: opt.minGain, yieldEvery: opt.yieldEvery, onProgress: opt.onProgress };
     const seed = opt.seed || 20270306;
-    const ruled = { pins, bottomBan, heartBan };
-    const free = { pins, bottomBan: new Set(), heartBan: new Set() };
+    const rulesMax = { pins, bottomBan, heartBan: new Set(), seed: bookOrder(H) };
+    const rulesBal = { pins, bottomBan, heartBan: new Set(), bal };
 
-    const best = await search(C, ruled, sim, seed);
-    const hasRules = bottomBan.size || heartBan.size;
-    const bestFree = hasRules ? await search(C, free, sim, seed) : best;
-
+    const best = await search(Cc, style === "max" ? rulesMax : rulesBal, sim, seed);
+    const other = await search(Cc, style === "max" ? rulesBal : rulesMax, { ...sim, onProgress: null }, seed);
     const finalGames = opt.finalGames || 12000;
-    const fin = (order) => simulate(C, order, { ...sim, games: finalGames, seed: seed + 7 });
+    const fin = (order) => simulate(Cc, order, { ...sim, games: finalGames, seed: seed + 7 });
     const current = players.map((p, i) => i);
-    const runs = { suggested: fin(best), current: fin(current), unconstrained: hasRules ? fin(bestFree) : null };
-    // the rules can't help scoring; a negative cost is noise
-    if (runs.unconstrained != null && runs.unconstrained < runs.suggested) runs.unconstrained = runs.suggested;
+    const runs = { suggested: fin(best), current: fin(current), other: fin(other), otherStyle: style === "max" ? "balanced" : "max" };
     runs.noise = 0.05;   // differences smaller than this are a toss-up
 
     const reach = (p) => p.bb + p.roe + p.s1 + p.s2 + p.s3 + p.hr;
     const xbh = (p) => p.s2 + p.s3 + p.hr;
     const avg = (f) => H.reduce((s, h) => s + f(h.p), 0) / n;
     const teamReach = avg(reach), teamXbh = avg(xbh);
-    const order = best.map((i, slot) => {
+    const tierOf = (i) => (bal.A.has(i) ? "A" : bal.C.has(i) ? "C" : "B");
+    const toRows = (ord) => ord.map((i, slot) => {
       const h = H[i];
       const why = [];
-      const pinnedHere = pins[slot] === i;
-      if (pinnedHere) why.push("pinned here");
+      if (pins[slot] === i) why.push("pinned here");
       const rr = reach(h.p), xx = xbh(h.p);
       const real = h.raw && h.raw.pa >= 8 ? ` · reached ${Math.round(((h.raw.bb + h.raw.roe + h.raw.s1 + h.raw.s2 + h.raw.s3 + h.raw.hr) / h.raw.pa) * 100)}% in ${Math.round(h.raw.pa)} PA` : "";
       if (rr >= teamReach * 1.06) why.push(`gets on base a lot (${Math.round(rr * 100)}% projected${real})`);
@@ -463,18 +505,15 @@
       else if (real) why.push(real.slice(3));
       if (h.raw && h.raw.sb >= 10 && h.run.goMult >= 1.1) why.push(`runs a lot (${Math.round(h.raw.sb)} steals)`);
       if (xx >= teamXbh * 1.25) why.push("extra-base power");
-      if (h.run.zs >= 0.4) why.push("speed on the bases");
-      if (num(h.r.speed) === 1) why.push("slow, so better with hitters behind him who drive the ball");
-      if (h.r.aggressive) why.push("aggressive runner");
+      if (style === "balanced" && tierOf(i) === "A" && slot >= Math.ceil(n / 3)) why.push("anchors a later stretch of the order");
       if (bottomBan.has(i) && slot < n - 3) why.push("due a turn out of the bottom three");
-      if (heartBan.has(i)) why.push("kept out of 3-4-5 (big-spot comfort)");
-      if (game.slowPitcher && h.r.vsSlow) why.push("dinged for today's slow pitcher");
-      return { id: h.id, name: h.name, slot, reach: rr, xbh: xx, why };
+      if (!h.raw || h.raw.pa < 8) why.push("little or no stats yet, counted as team average");
+      return { id: h.id, name: h.name, slot, reach: rr, xbh: xx, tier: tierOf(i), why };
     });
-    return { order, runs, due: [...due], protectedIds: [...heartBan].map((i) => H[i].id), games: finalGames, usedStats: H.filter((h) => h.st).length };
+    return { order: toRows(best), otherOrder: toRows(other), style, runs, due: [...due], games: finalGames, usedStats: H.filter((h) => h.st).length, tiers: { A: kA, C: kC, gap: bal.gap } };
   }
 
-  const api = { TRAITS, num, z, zAt, centers, BASE, RUN, KEYS, teamBase, profileFromRatings, blendStats, slowDent, combineSeasons, pooledCounts, runner, compile, simulate, dueForRotation, recommend, wobaLike };
+  const api = { balancedOk, TRAITS, num, z, zAt, centers, BASE, RUN, KEYS, teamBase, profileFromRatings, blendStats, slowDent, combineSeasons, pooledCounts, runner, compile, simulate, dueForRotation, recommend, wobaLike };
   root.CRU_LINEUP = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof self !== "undefined" ? self : globalThis);

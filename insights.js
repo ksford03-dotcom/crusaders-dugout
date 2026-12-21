@@ -1,4 +1,4 @@
-/* Crusaders Dugout — Insights tab: a coach's dashboard over box scores, season stats and ratings. */
+/* Crusaders Dugout — Insights tab: a coach's dashboard over box scores and GameChanger stats. */
 (function () {
   "use strict";
   const { useState, useMemo } = React;
@@ -137,7 +137,6 @@
     </div>`;
   }
   function HitterCard({ x, nameOf, H, ratings, seasonsShown }) {
-    const tc = A.traitCompare(H, ratings, x.id);
     const adv = C.sumBatting(seasonsShown.map((se) => (se.show || {})[x.id]));
     const trend = x.last5.obp != null && x.prior.obp != null && x.prior.pa >= 8 ? x.last5.obp - x.prior.obp : null;
     const spark = x.log.map((q) => ((q.ab + q.bb) ? (q.h + q.bb) / (q.ab + q.bb) : 0));
@@ -156,32 +155,20 @@
           ${spark.map((v, i) => html`<circle key=${i} cx=${4 + i * ((SW - 8) / Math.max(1, spark.length - 1))} cy=${SH - 3 - (SH - 6) * v} r="3" fill=${x.log[i].res === "W" ? US : THEM} />`)}
         </svg><small className="dim">Each dot is a game (blue win, orange loss); higher = on base more. Middle line = .500.</small></div>` : null}
       ${adv ? html`<div className="ins-adv">${[["QAB%", adv["QAB%"] != null ? Math.round(parseFloat(adv["QAB%"])) + "%" : null], ["Contact%", adv["C%"] != null ? Math.round(parseFloat(adv["C%"])) + "%" : null], ["Pitches/PA", adv["PS/PA"]], ["2-strike battles", adv["2S+3%"] != null ? Math.round(parseFloat(adv["2S+3%"])) + "%" : null], ["AVG w/ RISP", adv["BA/RISP"]]].filter((q) => q[1] != null && q[1] !== "-" && q[1] !== "").map(([k, v]) => html`<span key=${k}><small>${k}</small> <b>${v}</b></span>`)}<small className="dim"> (GameChanger season export)</small></div>` : null}
-      ${tc.length ? html`<div className="ins-eye"><small className="dim">Your rating vs what the numbers say</small>
-        ${tc.map((t) => html`<div key=${t.trait} className="ins-eyerow">
-          <span>${t.label}</span>
-          <span className="ins-dots">${[1, 2, 3, 4, 5].map((v) => html`<i key=${v} className=${(t.rating === v ? "r" : "") + (Math.round(t.implied) === v ? " d" : "")}></i>`)}</span>
-          <span className="small">${t.rating ? `You ${t.rating}` : "No rating"} · Data ${t.implied.toFixed(1)}</span>
-        </div>`)}
-        <small className="dim">Ring = your rating. Filled = where his numbers rank on this team. Two or more apart? Worth a second look.</small>
-      </div>` : null}
+
     </div>`;
   }
 
   /* ---------- lineup check & eye test ---------- */
   function BiasChecks({ H, nameOf, ratings }) {
-    const lc = A.lineupCheck(H), eye = A.eyeTest(H, ratings);
+    const lc = A.lineupCheck(H);
     return html`<div>
       <div className="ins-sub">Lineup spot vs production</div>
       ${lc.length ? lc.map((x) => html`<div key=${x.id} className="ins-bias">
         <span className=${"ins-arrow " + (x.gap > 0 ? "up" : "down")}>${x.gap > 0 ? "▲" : "▼"}</span>
         <div><b>${nameOf(x.id)}</b> <span className="dim small">${x.gap > 0 ? "move up" : "move down"}</span><br/><span className="small">Produces like the ${ord(x.prodRank)}-best hitter, has batted ${f1(x.slot)} on average (${ord(x.slotRank)} highest).</span></div>
       </div>`) : html`<div className="dim small">Lineup spots line up with production. Nothing off by 3+ places.</div>`}
-      <div className="ins-sub" style=${{ marginTop: 12 }}>Your ratings vs the numbers</div>
-      ${eye.length ? eye.slice(0, 8).map((x, i) => html`<div key=${i} className="ins-bias">
-        <span className=${"ins-arrow " + (x.diff > 0 ? "down" : "up")}>${x.diff > 0 ? "▼" : "▲"}</span>
-        <div><b>${nameOf(x.id)}</b> <span className="dim small">${x.label}</span><br/><span className="small">You: ${x.rating} · Data: ${x.implied.toFixed(1)} (${x.what}${x.value ? ` ${x.value}` : ""}, ${x.rankText} on the team)</span></div>
-      </div>`) : html`<div className="dim small">Your ratings match the numbers within a point and a half for every kid with 20+ plate appearances.</div>`}
-      <div className="dim small" style=${{ marginTop: 6 }}>The data side ranks each kid against his own teammates, so it always spreads 1–5. Use it to question a rating, not to replace your eye. ${H.list.length ? "" : ""}</div>
+
     </div>`;
   }
 
@@ -245,7 +232,7 @@
     const seasonsShown = ((stats && stats.seasons) || []).filter((se) => season === "all" || se.label === season);
     const tc = (t) => String(t).replace(/\b(\w)(\w*)/g, (w, a, b) => (w.length <= 2 ? w.toUpperCase() : a + b.toLowerCase()));
     const nameOf = (id) => { if (String(id).startsWith("guest:")) return tc(String(id).slice(6)) + " (guest)"; const p = team.roster.find((x) => x.id === id); return p ? tc(String(p.name).replace(/\s*[-#]\s*\d+\s*$/, "").trim()) : "?"; };
-    const R = ratings || {};
+    const R = {};
     const data = useMemo(() => ({
       T: A.team(list), take: A.takeaways(list, nameOf, R), wl: A.winsVsLosses(boxed), inn: A.byInning(boxed),
       H: A.hitterLines(boxed), P: A.pitcherLines(list),
@@ -267,14 +254,14 @@
         ${data.wl.length ? html`<${Section} title="What wins games" sub="Per-game averages, ranked by how much they differ between wins and losses"><${WinsLosses} rows=${data.wl} /><//>` : null}
         ${data.inn.length ? html`<${Section} title="Inning by inning" sub="Where runs are scored and allowed"><${Innings} rows=${data.inn} /><//>` : null}
         ${data.H.list.length ? html`<${Section} title="Hitters" sub="From the box scores, so every filter applies"><${Hitters} H=${data.H} nameOf=${nameOf} ratings=${R} seasonsShown=${seasonsShown} /><//>` : null}
-        ${data.H.list.length ? html`<${Section} title="Bias check" sub="Where your lineup and ratings disagree with the numbers"><${BiasChecks} H=${data.H} nameOf=${nameOf} ratings=${R} /><//>` : null}
+        ${data.H.list.length ? html`<${Section} title="Lineup check" sub="Where kids have batted vs how they've produced"><${BiasChecks} H=${data.H} nameOf=${nameOf} ratings=${R} /><//>` : null}
         ${data.P.list.length ? html`<${Section} title="Pitching" sub="Every outing from the box scores"><${Pitching} P=${data.P} nameOf=${nameOf} seasonsShown=${seasonsShown} /><//>` : null}
         ${Splits ? html`<section className="ins-sec ins-splits"><${Splits} ...${ctx} list=${list} scope=${scope} nameFmt=${nameOf} /></section>` : null}
         <details className="ins-how"><summary>How these numbers work</summary>
           <p><b>Expected record</b> uses the run-differential (Pythagorean) formula: teams that outscore opponents by this much usually win this share of games. A gap means close-game luck or close-game execution.</p>
           <p><b>Run value+</b> weights each outcome by the runs it's typically worth (walk .69, single .89, double 1.27, triple 1.62, HR 2.10, steal .20), per plate appearance, vs the team. 100 = team average. Small samples are pulled toward 100 (30 plate appearances of "average" are mixed in).</p>
           <p><b>What wins games</b> compares averages in wins vs losses and ranks them by effect size (difference ÷ typical game-to-game spread).</p>
-          <p><b>Bias check</b> ranks each kid against his teammates in the stat that measures a rated trait (contact rate, walks vs strikeouts, ISO, steals per time on base) and turns that rank into a 1–5. Kids need 20+ plate appearances. Lineup flags need a 3+ place gap.</p>
+          <p><b>Lineup check</b> compares each regular's average batting spot with his Run value+ rank and flags gaps of 3+ places.</p>
           <p>Box-score numbers can differ slightly from GameChanger's season totals (scoring corrections). Season-export stats (QAB%, contact %, first-pitch strikes) can't be split league vs tournament.</p>
         </details>`}
     </div>`;
