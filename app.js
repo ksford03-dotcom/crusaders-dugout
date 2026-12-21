@@ -1095,7 +1095,7 @@
   /*  Insights: records split by runs, game type, month, starter   */
   /* ============================================================ */
   function Insights({ team, stats, setStats, canEdit, list, scope }) {
-    const nameOf = (id) => { const p = team.roster.find((x) => x.id === id); return p ? p.name : "?"; };
+    const nameOf = (id) => { if (String(id).startsWith("guest:")) return String(id).slice(6) + " (guest)"; const p = team.roster.find((x) => x.id === id); return p ? p.name : "?"; };
     const [editing, setEditing] = useState(false);
     if (!list.length) return null;
     const ins = C.insights(list);
@@ -1124,6 +1124,11 @@
             <${Row} label=${nameOf(r.id)} r=${r} />
             <div className="dim small" style=${{ margin: "-2px 0 4px 2px" }}>${(r.ra / r.n).toFixed(1)} runs allowed, ${(r.rf / r.n).toFixed(1)} scored per game</div>
           </div>`) : html`<div className="dim small">No starters recorded yet.</div>`}
+          ${ins.appearances && ins.appearances.length ? html`<div className="dim small" style=${{ fontWeight: 700, margin: "10px 0 3px" }}>When he pitches at all (start or relief)</div>
+          ${ins.appearances.map((r) => html`<div key=${"a" + r.id}>
+            <${Row} label=${nameOf(r.id)} r=${r} />
+            <div className="dim small" style=${{ margin: "-2px 0 4px 2px" }}>${r.ip} IP${r.starts ? ` · ${r.starts} start${r.starts === 1 ? "" : "s"}` : ""}${r.era != null ? ` · ERA ${r.era.toFixed(2)}` : ""}${r.ra6 != null && r.era != null ? ` · ${r.ra6.toFixed(1)} runs per 6 inn` : ""}</div>
+          </div>`)}` : null}
           ${ins.noStarter && ins.starters.length ? html`<div className="dim small">${ins.noStarter} game${ins.noStarter === 1 ? "" : "s"} with no starter recorded.</div>` : null}
           <div className="dim small" style=${{ marginTop: 4 }}>For games run in this app, the starter is whoever is at P in the 1st inning.</div>
           ${hist.length && canEdit ? html`<button className="chip sm" style=${{ marginTop: 6 }} onClick=${() => setEditing((e) => !e)}>${editing ? "Done" : "Edit past games (starter, tournament)"}</button>` : null}

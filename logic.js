@@ -595,12 +595,32 @@
     const srows = Object.keys(st).map((id) => ({ id, ...rec(st[id]) })).sort((a, b) => b.n - a.n || (b.w / b.n) - (a.w / a.n));
     out.starters = srows;
     out.noStarter = fin.filter((g) => !g.starter).length;
+    // every pitcher who threw in a game: record in those games, plus his own line across them
+    const ap = {};
+    fin.forEach((g) => (g.pitchers || []).forEach((pl) => {
+      const a = (ap[pl.id] = ap[pl.id] || { id: pl.id, games: [], outs: 0, r: 0, er: 0, erKnown: true, starts: 0 });
+      a.games.push(g);
+      const [w, f] = String(pl.ip == null ? "" : pl.ip).split(".");
+      a.outs += (Number(w) || 0) * 3 + (Number(f) || 0);
+      a.r += Number(pl.r) || 0;
+      if (pl.er == null) a.erKnown = false; else a.er += Number(pl.er) || 0;
+      if (g.starter === pl.id) a.starts++;
+    }));
+    out.appearances = Object.values(ap).map((a) => {
+      const ip = a.outs / 3;
+      return { id: a.id, ...rec(a.games), starts: a.starts, ip: `${Math.floor(a.outs / 3)}.${a.outs % 3}`,
+        era: a.erKnown && ip ? (a.er * 6 / ip) : null, ra6: ip ? (a.r * 6 / ip) : null };
+    }).sort((x, y) => y.n - x.n || (y.w / y.n) - (x.w / x.n));
     return out;
   }
   // a game from this app → insights shape; the starter is whoever plays P in the 1st inning
   function gameForInsights(g) {
-    const starter = Object.keys(g.plan || {}).find((id) => (g.plan[id] || [])[0] === "P") || g.starter || null;
-    return { date: g.date, opp: g.opponent, home: g.home == null ? null : !!g.home, us: g.us, them: g.them, starter };
+    const plan = g.plan || {};
+    const starter = Object.keys(plan).find((id) => (plan[id] || [])[0] === "P") || g.starter || null;
+    // innings at P from the plan; runs aren't tracked per pitcher here
+    const pitchers = Object.keys(plan).map((id) => ({ id, ip: `${(plan[id] || []).filter((x) => x === "P").length}.0`, r: null, er: null }))
+      .filter((x) => x.ip !== "0.0").sort((a, b) => (a.id === starter ? -1 : b.id === starter ? 1 : 0));
+    return { date: g.date, opp: g.opponent, home: g.home == null ? null : !!g.home, us: g.us, them: g.them, starter, pitchers };
   }
 
 
