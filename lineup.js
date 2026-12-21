@@ -15,19 +15,53 @@
   ];
   const num = (v) => { const n = Number(String(v == null ? "" : v).replace(/[^0-9.]/g, "")); return n >= 1 && n <= 5 ? n : null; };
   const z = (v) => ((num(v) || 3) - 3) / 2;          // 1..5 → -1..1, blank = 3
+  /* ratings are relative to the team, so measure each kid against the team's
+     own average for that trait (a coach who rates generously shifts nobody) */
+  const zAt = (r, k, center) => {
+    if (!center || center[k] == null) return z(r && r[k]);
+    const v = num(r && r[k]);
+    return v == null ? 0 : (v - center[k]) / 2;
+  };
+  function centers(ratingsList) {
+    const c = {};
+    TRAITS.forEach(([k]) => {
+      const vals = ratingsList.map((r) => num(r && r[k])).filter((v) => v != null);
+      c[k] = vals.length >= 3 ? vals.reduce((a, b) => a + b, 0) / vals.length : 3;
+    });
+    return c;
+  }
 
-  /* Team-average odds for one plate appearance, kid-pitch 10–12U with
-     leadoffs: lots of walks, strikeouts and reached-on-errors. */
-  const BASE = { bb: 0.15, k: 0.20, roe: 0.10, s1: 0.17, s2: 0.05, s3: 0.015, hr: 0.01, out: 0.305 };
+  /* Team-average odds for one plate appearance. Default: the Crusaders' own
+     Fall 2026 season (417 PA). Reached-on-error wasn't scored that season, so
+     errors sit inside s1; the split here only steers how runners advance. */
+  const BASE = { bb: 0.168, k: 0.177, roe: 0.08, s1: 0.215, s2: 0.041, s3: 0.026, hr: 0.005, out: 0.288 };
+  const KEYS = ["bb", "k", "roe", "s1", "s2", "s3", "hr"];
+  const BASE_DEFAULT = BASE;
+
+  /* pooled counts → team-average odds (falls back to BASE) */
+  function teamBase(counts) {
+    const pa = counts && counts.pa;
+    if (!pa || pa < 100) return BASE;
+    const b = {};
+    KEYS.forEach((k) => (b[k] = (counts[k] || 0) / pa));
+    if (!counts.roeTracked) {                         // split reaches by BASE's error share
+      const reach = b.s1 + b.roe, errShare = BASE.roe / (BASE.roe + BASE.s1);
+      b.roe = reach * errShare; b.s1 = reach - b.roe;
+    }
+    b.out = Math.max(0.05, 1 - KEYS.reduce((t, k) => t + b[k], 0));
+    return b;
+  }
+
   const clampM = (x, lo) => Math.max(lo == null ? 0.15 : lo, x);
   const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 
   /* one hitter's odds from his ratings; game.slowPitcher hurts vsSlow kids */
-  function profileFromRatings(r, game) {
+  function profileFromRatings(r, game, base, center) {
     r = r || {};
-    let zc = z(r.contact), zp = z(r.power);
+    const BASE = base || BASE_DEFAULT;
+    let zc = zAt(r, "contact", center), zp = zAt(r, "power", center);
     if (game && game.slowPitcher && r.vsSlow) { zc -= 0.5; zp -= 0.5; }
-    const zd = z(r.disc), zs = z(r.speed);
+    const zd = zAt(r, "disc", center), zs = zAt(r, "speed", center);
     const bb = BASE.bb * clampM(1 + 0.55 * zd);
     const k = BASE.k * clampM(1 - 0.30 * zd) * clampM(1 - 0.45 * zc);
     const bip = 1 - bb - k;
@@ -45,21 +79,73 @@
     return p;
   }
 
-  /* Later: blend real stats in, trusting them more as plate appearances grow.
-     stats = {pa, bb, k, roe, s1, s2, s3, hr} counts. prior weight in PA. */
-  function blendStats(prior, stats, priorPA) {
+  /* Blend real stats into the ratings-based odds. Each outcome gets its own
+     "prior weight" in plate appearances: walk and strikeout rates show a
+     kid's true level quickly, extra-base and home-run rates take far longer.
+     stats = {pa, bb, k, roe, s1, s2, s3, hr, roeTracked} (already season-weighted). */
+  const TRUST = { bb: 30, k: 25, roe: 80, s1: 60, s2: 90, s3: 120, hr: 200 };
+  function blendStats(prior, stats) {
     if (!stats || !stats.pa) return prior;
-    const n = stats.pa, w0 = priorPA == null ? 40 : priorPA;
-    const out = {};
-    const keys = ["bb", "k", "roe", "s1", "s2", "s3", "hr"];
-    keys.forEach((key) => (out[key] = (prior[key] * w0 + (stats[key] || 0)) / (w0 + n)));
-    out.out = Math.max(0, 1 - keys.reduce((s, key) => s + out[key], 0));
+    const n = stats.pa, out = {};
+    const c = { ...stats };
+    if (!stats.roeTracked) {                          // reaches were all scored as hits
+      const reach = (c.s1 || 0) + (c.roe || 0), errShare = prior.roe / (prior.roe + prior.s1);
+      c.roe = reach * errShare; c.s1 = reach - c.roe;
+    }
+    KEYS.forEach((k) => (out[k] = (prior[k] * TRUST[k] + (c[k] || 0)) / (TRUST[k] + n)));
+    const sum = KEYS.reduce((t, k) => t + out[k], 0);
+    if (sum > 0.95) KEYS.forEach((k) => (out[k] *= 0.95 / sum));
+    out.out = 1 - KEYS.reduce((t, k) => t + out[k], 0);
     return out;
   }
 
-  function runner(r) {
+  /* add seasons together, weighting older ones less: [{weight, players: {id: counts}}] */
+  function combineSeasons(seasons, id) {
+    const acc = { pa: 0, bb: 0, k: 0, roe: 0, s1: 0, s2: 0, s3: 0, hr: 0, sb: 0, cs: 0, onFirst: 0, roeTracked: false };
+    let any = false;
+    (seasons || []).forEach((se) => {
+      const c = se.players && se.players[id];
+      if (!c) return;
+      any = true;
+      const w = se.weight == null ? 1 : se.weight;
+      Object.keys(acc).forEach((k) => { if (k !== "roeTracked") acc[k] += (c[k] || 0) * w; });
+      if (se.roeTracked) acc.roeTracked = true;
+    });
+    return any ? acc : null;
+  }
+
+  function pooledCounts(seasons) {
+    const acc = { pa: 0, bb: 0, k: 0, roe: 0, s1: 0, s2: 0, s3: 0, hr: 0, sb: 0, cs: 0, onFirst: 0, roeTracked: false };
+    (seasons || []).forEach((se) => {
+      const w = se.weight == null ? 1 : se.weight;
+      Object.values(se.players || {}).forEach((c) => Object.keys(acc).forEach((k) => { if (k !== "roeTracked") acc[k] += (c[k] || 0) * w; }));
+      if (se.roeTracked) acc.roeTracked = true;
+    });
+    return acc;
+  }
+
+  /* a hitter who struggles against slow pitching, facing one today */
+  function slowDent(p) {
+    const q = { ...p };
+    const moved = q.s2 * 0.3 + q.s3 * 0.3 + q.hr * 0.4 + q.s1 * 0.1;
+    q.s2 *= 0.7; q.s3 *= 0.7; q.hr *= 0.6; q.s1 *= 0.9;
+    q.k += moved * 0.5; q.out += moved * 0.5;
+    return q;
+  }
+
+  function runner(r, stats, team, center) {
     r = r || {};
-    return { zs: z(r.speed), zm: z(r.smarts), ag: r.aggressive ? 1 : 0 };
+    const out = { zs: zAt(r, "speed", center), zm: zAt(r, "smarts", center), ag: r.aggressive ? 1 : 0, goMult: 1, okAdj: 0 };
+    if (stats && stats.onFirst > 0 && team && team.onFirst > 0) {
+      // how often he runs compared with the team, trusting ~12 times on base of evidence
+      const teamRate = (team.sb + team.cs) / team.onFirst;
+      const his = (stats.sb + stats.cs + 12 * teamRate) / (stats.onFirst + 12);
+      out.goMult = clamp(his / teamRate, 0.5, 1.6);
+      const teamOk = team.sb / Math.max(1, team.sb + team.cs);
+      const hisOk = (stats.sb + 15 * teamOk) / (stats.sb + stats.cs + 15);
+      out.okAdj = clamp(hisOk - teamOk, -0.15, 0.08);
+    }
+    return out;
   }
 
   /* ------------------------------------------------------------ */
@@ -76,22 +162,38 @@
     };
   }
 
+  /* Running constants, tuned so an average Crusaders lineup reproduces the
+     Fall 2026 season: ~7.9 runs, ~23 PA, ~7.8 steals, ~0.9 caught/picked off
+     per 4-inning game. */
+  const RUN = { go2: 1.0, ok2: 0.90, go3: 0.50, ok3: 0.87, wp: 0.26, over: 0.15 };
+
+  /* a uniform number fixed by (seed, game, hitter, his Nth trip): each kid gets
+     the same at-bats whatever the order, so two orders are compared on equal luck */
+  function hashU(seed, a, b, c) {
+    let h = (seed ^ Math.imul(a + 1, 0x9e3779b1) ^ Math.imul(b + 1, 0x85ebca6b) ^ Math.imul(c + 1, 0xc2b2ae35)) >>> 0;
+    h = Math.imul(h ^ (h >>> 16), 0x7feb352d); h = Math.imul(h ^ (h >>> 15), 0x846ca68b); h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  }
+
   /* compile hitters into flat arrays for speed */
-  function compile(hitters) {
+  function compile(hitters, tune) {
+    const T = { ...RUN, ...(tune || {}) };
     return hitters.map((h) => {
       const p = h.p, c = [];
       let acc = 0;
-      ["bb", "k", "roe", "s1", "s2", "s3", "hr"].forEach((key) => { acc += p[key]; c.push(acc); });
-      const R = h.run;
+      KEYS.forEach((key) => { acc += p[key]; c.push(acc); });
+      const R = h.run, g = R.goMult || 1, ok = R.okAdj || 0;
       return {
         cum: c,
-        steal2: clamp(0.40 + 0.25 * R.zs + 0.12 * R.zm + 0.18 * R.ag, 0.03, 0.85),
-        steal2ok: clamp(0.80 + 0.10 * R.zs + 0.06 * R.zm - 0.06 * R.ag, 0.45, 0.95),
-        steal3: clamp(0.20 + 0.18 * R.zs + 0.10 * R.zm + 0.15 * R.ag, 0.01, 0.65),
-        steal3ok: clamp(0.70 + 0.12 * R.zs + 0.08 * R.zm - 0.06 * R.ag, 0.40, 0.92),
-        adv: clamp(1 + 0.35 * R.zs + 0.20 * R.zm + 0.10 * R.ag, 0.4, 1.7),   // extra-base factor
-        thrownOut: clamp(0.05 + 0.06 * R.ag - 0.03 * R.zm, 0.01, 0.2),       // risk when stretching
-        wp: clamp(0.80 + 0.15 * R.zm, 0.5, 0.98),                             // takes the base on a wild pitch
+        steal2: clamp((T.go2 + 0.22 * R.zs + 0.10 * R.zm + 0.15 * R.ag) * g, 0.03, 0.9),
+        steal2ok: clamp(T.ok2 + 0.04 * R.zs + 0.03 * R.zm - 0.05 * R.ag + ok, 0.5, 0.98),
+        steal3: clamp((T.go3 + 0.15 * R.zs + 0.08 * R.zm + 0.12 * R.ag) * g, 0.01, 0.75),
+        steal3ok: clamp(T.ok3 + 0.05 * R.zs + 0.04 * R.zm - 0.05 * R.ag + ok, 0.45, 0.97),
+        adv: clamp(1 + 0.35 * R.zs + 0.20 * R.zm + 0.10 * R.ag, 0.4, 1.7),
+        thrownOut: clamp(0.05 + 0.06 * R.ag - 0.03 * R.zm, 0.01, 0.2),
+        wp: clamp(0.80 + 0.15 * R.zm, 0.5, 0.98),
+        WP: T.wp,
+        OVER: T.over,
       };
     });
   }
@@ -100,11 +202,15 @@
   function simulate(H, order, opt) {
     const games = opt.games || 2000, innings = opt.innings || 4, cap = opt.runLimit || 0;
     const rand = rng(opt.seed || 12345);
-    const WP = 0.16;                                 // a wild pitch / passed ball per PA with runners on
+    const WP = H[0].WP;                              // a wild pitch / passed ball per PA with runners on
+    const track = opt.track || null;
     const n = order.length;
+    const seed = (opt.seed || 12345) >>> 0;
+    const trips = new Int32Array(H.length);
     let total = 0;
     for (let gme = 0; gme < games; gme++) {
       let up = 0, runs = 0;
+      trips.fill(0);
       for (let inn = 0; inn < innings; inn++) {
         let outs = 0, inRuns = 0, b1 = -1, b2 = -1, b3 = -1;
         const score = () => { inRuns++; };
@@ -117,17 +223,24 @@
             if (cap && inRuns >= cap) break;
           }
           if (b2 >= 0 && b3 < 0 && rand() < H[b2].steal3) {
-            if (rand() < H[b2].steal3ok) { b3 = b2; } else { outs++; }
+            if (rand() < H[b2].steal3ok) {
+              if (track) track.sb++;
+              if (rand() < H[0].OVER) score(); else b3 = b2;           // throw gets away: he scores
+            } else { outs++; if (track) track.cs++; }
             b2 = -1;
             if (outs >= 3) break;
           } else if (b1 >= 0 && b2 < 0 && rand() < H[b1].steal2) {
-            if (rand() < H[b1].steal2ok) { b2 = b1; } else { outs++; }
+            if (rand() < H[b1].steal2ok) {
+              if (track) track.sb++;
+              if (b3 < 0 && rand() < H[0].OVER) b3 = b1; else b2 = b1;   // throw gets away: on to third
+            } else { outs++; if (track) track.cs++; }
             b1 = -1;
             if (outs >= 3) break;
           }
           // --- the plate appearance ---
           const bi = order[up % n]; up++;
-          const h = H[bi], x = rand(), c = h.cum;
+          if (track) track.pa++;
+          const h = H[bi], x = hashU(seed, gme, bi, trips[bi]++), c = h.cum;
           if (x < c[0]) {                            // walk / HBP: forces only
             if (b1 >= 0) { if (b2 >= 0) { if (b3 >= 0) score(); b3 = b2; } b2 = b1; }
             b1 = bi;
@@ -256,7 +369,7 @@
     let best = seedOrder(values, rules, n);
     const seedOk = feasible(best, rules);
     const evalOpts = { ...opt, games: opt.searchGames || 2500, seed: seed0 };
-    const minGain = opt.minGain == null ? 0.04 : opt.minGain;   // smaller gains are simulation noise
+    const minGain = opt.minGain == null ? 0.02 : opt.minGain;   // smaller gains are simulation noise
     let bestRuns = simulate(H, best, evalOpts);
     for (let pass = 0; pass < (opt.passes || 4); pass++) {
       let improved = false;
@@ -272,6 +385,12 @@
       }
       if (!improved) break;
     }
+    // keep the common-sense order unless a long run confirms the change
+    const seedOrd = seedOrder(values, rules, n);
+    if (best.join() !== seedOrd.join()) {
+      const big = { ...opt, games: opt.confirmGames || 12000, seed: seed0 + 99 };
+      if (simulate(H, best, big) < simulate(H, seedOrd, big) + (opt.confirmGain == null ? 0.02 : opt.confirmGain)) best = seedOrd;
+    }
     return best;
   }
 
@@ -286,10 +405,17 @@
     settings = settings || {};
     const n = players.length;
     if (n < 2) return null;
+    const seasons = settings.seasons || [];
+    const pooled = pooledCounts(seasons);
+    const base = teamBase(pooled);
+    const center = centers(players.map((pl) => (ratings && ratings[pl.id]) || {}));
     const H = players.map((pl) => {
       const r = (ratings && ratings[pl.id]) || {};
-      const p = blendStats(profileFromRatings(r, game), pl.stats, 40);
-      return { id: pl.id, name: pl.name, r, p, run: runner(r), value: wobaLike(p) + 0.03 * z(r.speed) + 0.02 * z(r.smarts) };
+      const st = combineSeasons(seasons, pl.id);
+      let p = blendStats(profileFromRatings({ ...r, vsSlow: false }, game, base, center), st);
+      if (game && game.slowPitcher && r.vsSlow) p = slowDent(p);
+      const raw = combineSeasons(seasons.map((x) => ({ ...x, weight: 1 })), pl.id);   // real counts, for display
+      return { id: pl.id, name: pl.name, r, st, raw, p, run: runner(r, st, pooled, center), value: wobaLike(p) + 0.03 * zAt(r, "speed", center) + 0.02 * zAt(r, "smarts", center) };
     });
     const C = compile(H.map((h) => ({ p: h.p, run: h.run })));
     C.forEach((c, i) => (c.value = H[i].value));
@@ -331,10 +457,13 @@
       const pinnedHere = pins[slot] === i;
       if (pinnedHere) why.push("pinned here");
       const rr = reach(h.p), xx = xbh(h.p);
-      if (rr >= teamReach * 1.06) why.push(`gets on base a lot (${Math.round(rr * 100)}%)`);
-      else if (rr <= teamReach * 0.94) why.push(`gets on base less (${Math.round(rr * 100)}%)`);
+      const real = h.raw && h.raw.pa >= 8 ? ` · reached ${Math.round(((h.raw.bb + h.raw.roe + h.raw.s1 + h.raw.s2 + h.raw.s3 + h.raw.hr) / h.raw.pa) * 100)}% in ${Math.round(h.raw.pa)} PA` : "";
+      if (rr >= teamReach * 1.06) why.push(`gets on base a lot (${Math.round(rr * 100)}% projected${real})`);
+      else if (rr <= teamReach * 0.94) why.push(`gets on base less (${Math.round(rr * 100)}% projected${real})`);
+      else if (real) why.push(real.slice(3));
+      if (h.raw && h.raw.sb >= 10 && h.run.goMult >= 1.1) why.push(`runs a lot (${Math.round(h.raw.sb)} steals)`);
       if (xx >= teamXbh * 1.25) why.push("extra-base power");
-      if (z(h.r.speed) >= 0.5) why.push("speed on the bases");
+      if (h.run.zs >= 0.4) why.push("speed on the bases");
       if (num(h.r.speed) === 1) why.push("slow, so better with hitters behind him who drive the ball");
       if (h.r.aggressive) why.push("aggressive runner");
       if (bottomBan.has(i) && slot < n - 3) why.push("due a turn out of the bottom three");
@@ -342,10 +471,10 @@
       if (game.slowPitcher && h.r.vsSlow) why.push("dinged for today's slow pitcher");
       return { id: h.id, name: h.name, slot, reach: rr, xbh: xx, why };
     });
-    return { order, runs, due: [...due], protectedIds: [...heartBan].map((i) => H[i].id), games: finalGames };
+    return { order, runs, due: [...due], protectedIds: [...heartBan].map((i) => H[i].id), games: finalGames, usedStats: H.filter((h) => h.st).length };
   }
 
-  const api = { TRAITS, num, z, BASE, profileFromRatings, blendStats, runner, compile, simulate, dueForRotation, recommend, wobaLike };
+  const api = { TRAITS, num, z, zAt, centers, BASE, RUN, KEYS, teamBase, profileFromRatings, blendStats, slowDent, combineSeasons, pooledCounts, runner, compile, simulate, dueForRotation, recommend, wobaLike };
   root.CRU_LINEUP = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof self !== "undefined" ? self : globalThis);

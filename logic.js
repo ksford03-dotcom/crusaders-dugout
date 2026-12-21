@@ -484,6 +484,86 @@
     return { rows, gone };
   }
 
+  /* ------------------------------------------------------------ */
+  /*  GameChanger season stats (CSV export)                         */
+  /* ------------------------------------------------------------ */
+  function parseCSV(text) {
+    const rows = []; let row = [], cell = "", q = false;
+    const t = String(text || "").replace(/^\uFEFF/, "");
+    for (let i = 0; i < t.length; i++) {
+      const ch = t[i];
+      if (q) {
+        if (ch === '"') { if (t[i + 1] === '"') { cell += '"'; i++; } else q = false; }
+        else cell += ch;
+      } else if (ch === '"') q = true;
+      else if (ch === ",") { row.push(cell); cell = ""; }
+      else if (ch === "\n" || ch === "\r") {
+        if (ch === "\r" && t[i + 1] === "\n") i++;
+        row.push(cell); rows.push(row); row = []; cell = "";
+      } else cell += ch;
+    }
+    if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
+    return rows;
+  }
+
+  /* → {players: [{number, first, last, counts, show}], roeTracked, team} or {error} */
+  function parseGcStats(text) {
+    const rows = parseCSV(text);
+    const hi = rows.findIndex((r) => r.includes("PA") && r.includes("AB") && r.includes("First"));
+    if (hi < 0) return { error: "That doesn't look like a GameChanger stats export (no PA / AB / First columns)." };
+    const hdr = rows[hi];
+    const sec = hi > 0 ? rows[hi - 1] : [];
+    const pitch = sec.findIndex((x) => /pitching/i.test(x || ""));
+    const end = pitch > 0 ? pitch : hdr.length;
+    const col = {};
+    hdr.slice(0, end).forEach((h, i) => { if (h && col[h] == null) col[h] = i; });
+    const need = ["PA", "BB", "SO", "1B", "2B", "3B", "HR"];
+    const miss = need.filter((h) => col[h] == null);
+    if (miss.length) return { error: `The export is missing ${miss.join(", ")}. Export the season batting stats.` };
+    const n = (r, h) => { const v = parseFloat(String(r[col[h]] == null ? "" : r[col[h]]).replace(/[^0-9.\-]/g, "")); return isFinite(v) ? v : 0; };
+    const players = [];
+    let teamRoe = 0;
+    for (let i = hi + 1; i < rows.length; i++) {
+      const r = rows[i];
+      const first = (r[col.First] || "").trim(), last = (r[col.Last] || "").trim(), num0 = (r[col.Number] || "").trim();
+      if (/^totals$/i.test(num0) || /^glossary/i.test(num0)) break;
+      if (!first && !last) continue;
+      const counts = {
+        pa: n(r, "PA"), bb: n(r, "BB") + n(r, "HBP"), k: n(r, "SO"),
+        s1: n(r, "1B"), s2: n(r, "2B"), s3: n(r, "3B"), hr: n(r, "HR"), roe: n(r, "ROE"),
+        sb: n(r, "SB"), cs: n(r, "CS") + n(r, "PIK"),
+      };
+      counts.onFirst = counts.s1 + counts.bb + counts.roe + n(r, "FC");
+      teamRoe += counts.roe + n(r, "FC");
+      const show = {};
+      ["AVG", "OBP", "OPS", "QAB%", "C%", "BB/K", "PS/PA"].forEach((h) => { if (col[h] != null) show[h] = r[col[h]]; });
+      if (counts.pa > 0) players.push({ number: num0, first, last, counts, show });
+    }
+    if (!players.length) return { error: "No players with plate appearances in that file." };
+    return { players, roeTracked: teamRoe > 0 };
+  }
+
+  /* pair export rows with roster players: first name (either way round, so
+     ALEX matches Alexander), jersey number breaks ties */
+  function matchStatsToRoster(roster, rows) {
+    const norm = (x) => String(x || "").toUpperCase().replace(/[^A-Z]/g, "");
+    const firstOf = (name) => norm(String(name).split(/[\s\-–#]+/)[0]);
+    const numOf = (name) => { const m = String(name).match(/(\d+)\s*$/); return m ? m[1] : null; };
+    const taken = new Set();
+    return rows.map((row) => {
+      const f = norm(row.first);
+      const cands = roster.filter((p) => {
+        if (taken.has(p.id)) return false;
+        const pf = firstOf(p.name);
+        return pf && f && (pf === f || (pf.length >= 3 && f.startsWith(pf)) || (f.length >= 3 && pf.startsWith(f)));
+      });
+      let pick = cands.length === 1 ? cands[0] : cands.find((p) => numOf(p.name) === String(row.number)) || null;
+      if (!pick && cands.length > 1) pick = cands.find((p) => firstOf(p.name) === f) || null;
+      if (pick) taken.add(pick.id);
+      return { row, playerId: pick ? pick.id : null };
+    });
+  }
+
   const fmtTime = (t) => {
     if (!t) return "";
     const [h, m] = t.split(":").map(Number);
@@ -498,7 +578,7 @@
     enforceUnique, enforceUniqueGame, setPosIn, copyInning, copyForward, addInningCopy, dropInning,
     fillInning, autoRotate, addInning, candidates, nextUp, coverSpot, setOutIn, bringInTo,
     inningAudit, gameStatus, seasonBenchSeed, resultOf, record, moveInList, lineupText, orderedRoster,
-    parseICS, classifyEvent, planImport, fmtTime,
+    parseICS, classifyEvent, planImport, fmtTime, parseCSV, parseGcStats, matchStatsToRoster,
   };
   root.CRU = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;

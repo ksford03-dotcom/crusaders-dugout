@@ -22,13 +22,14 @@
   const CACHE = "cru:cache:v1";
 
   function splitDocs(rows) {
-    let team = null, ratings = null; const games = [];
+    let team = null, ratings = null, stats = null; const games = [];
     rows.forEach((r) => {
       if (r.path === "meta/ratings") ratings = (r.data && r.data.players) || {};
+      else if (r.path === "meta/stats") stats = r.data || { seasons: [] };
       else if (r.path === "meta/team") team = C.normalizeTeam(r.data);
       else if (r.path.startsWith("games/")) { const g = C.normalizeGame(r.data); if (g) games.push(g); }
     });
-    return { team, games, ratings };
+    return { team, games, ratings, stats };
   }
 
   function useSync(auth) {
@@ -40,6 +41,9 @@
     const [ratings, setRatingsRaw] = useState((cached && cached.ratings) || {});
     const ratingsRef = useRef({});
     ratingsRef.current = ratings;
+    const [stats, setStatsRaw] = useState((cached && cached.stats) || { seasons: [] });
+    const statsRef = useRef({ seasons: [] });
+    statsRef.current = stats;
     const [lastSync, setLastSync] = useState(null);
     const pending = useRef({});
     const timers = useRef({});
@@ -50,14 +54,15 @@
     // keep a copy on the phone so the lineup opens with no signal
     useEffect(() => {
       if (!team && !games) return;
-      try { localStorage.setItem(CACHE, JSON.stringify({ team, games, ratings })); } catch (e) {}
-    }, [team, games, ratings]);
+      try { localStorage.setItem(CACHE, JSON.stringify({ team, games, ratings, stats })); } catch (e) {}
+    }, [team, games, ratings, stats]);
 
     const loadAll = useCallback(async () => {
       if (!sb) return;
       const { data, error } = await sb.from("docs").select("path,data");
       if (error) { console.warn("load", error); setPhase((p) => (p === "loading" ? "slow" : p)); return; }
-      const { team: t, games: gs, ratings: rt } = splitDocs(data || []);
+      const { team: t, games: gs, ratings: rt, stats: stt } = splitDocs(data || []);
+      if (!pending.current["meta/stats"]) setStatsRaw(stt || { seasons: [] });
       setTeamRaw(pending.current["meta/team"] || t);
       if (!pending.current["meta/ratings"]) setRatingsRaw(rt || {});
       const merged = gs.map((g) => pending.current["games/" + g.id] || g);
@@ -85,6 +90,7 @@
           }
           if (path === "meta/team") setTeamRaw(C.normalizeTeam(msg.new.data));
           else if (path === "meta/ratings") setRatingsRaw((msg.new.data && msg.new.data.players) || {});
+          else if (path === "meta/stats") setStatsRaw(msg.new.data || { seasons: [] });
           else if (path.startsWith("games/")) {
             const g = C.normalizeGame(msg.new.data); if (!g) return;
             setGamesRaw((gs) => { const list = gs || []; return list.some((x) => x.id === g.id) ? list.map((x) => (x.id === g.id ? g : x)) : [...list, g]; });
@@ -158,7 +164,13 @@
       setRatingsRaw(next); queue("meta/ratings", { players: next });
     }, [queue]);
 
-    return { phase, writeBlocked, team, games, ratings, lastSync, setTeam, setGame, addGameDoc, deleteGameDoc, setRatings, reload: loadAll };
+    const setStats = useCallback((fn) => {
+      const next = typeof fn === "function" ? fn(statsRef.current) : fn;
+      statsRef.current = next;
+      setStatsRaw(next); queue("meta/stats", next);
+    }, [queue]);
+
+    return { phase, writeBlocked, team, games, ratings, stats, lastSync, setTeam, setGame, addGameDoc, deleteGameDoc, setRatings, setStats, reload: loadAll };
   }
 
   /* ============================================================ */
@@ -299,6 +311,7 @@
     const setTeam = guard((fn) => S.setTeam(fn));
     const setActive = guard((id) => S.setTeam((t) => ({ ...t, activeId: id })));
     const setRatings = guard((fn) => S.setRatings(fn));
+    const setStats = guard((fn) => S.setStats(fn));
 
     const addGame = guard((o) => {
       const src = o.copyFrom ? games.find((x) => x.id === o.copyFrom) : null;
@@ -331,7 +344,7 @@
     }));
 
 
-    const ctx = { S, A, team, games, ordered, g, canEdit, setGame, setTeam, setActive, addGame, removeGame, moveGame, say, setSheet, view, setView, ratings: S.ratings || {}, setRatings };
+    const ctx = { S, A, team, games, ordered, g, canEdit, setGame, setTeam, setActive, addGame, removeGame, moveGame, say, setSheet, view, setView, ratings: S.ratings || {}, setRatings, stats: S.stats || { seasons: [] }, setStats };
 
     /* ---- screens that replace the app ---- */
     let body;
@@ -362,6 +375,7 @@
         ${sheet === "gcImport" && html`<${GcImportSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "suggest" && g && html`<${SuggestSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "ratings" && team && html`<${RatingsSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
+        ${sheet === "stats" && team && html`<${StatsSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
       </div>`;
   }
 
@@ -838,7 +852,7 @@
   /* ============================================================ */
   const L = window.CRU_LINEUP;
 
-  function SuggestSheet({ team, g, ordered, ratings, setGame, canEdit, say, onClose }) {
+  function SuggestSheet({ team, g, ordered, ratings, stats, setGame, canEdit, say, onClose }) {
     const [rotate, setRotate] = useState(true);
     const [protect, setProtect] = useState(true);
     const [pins, setPins] = useState({});
@@ -859,7 +873,7 @@
       (async () => {
         await new Promise((r) => setTimeout(r, 30));
         const r = await L.recommend(players, ratings, { innings: g.innings, runLimit: g.runLimit === undefined ? 7 : g.runLimit, slowPitcher: g.slowPitcher },
-          { pins, rotate, protect, pastGames: past }, { onProgress: (x) => { if (run.current === me) setProgress(x); } });
+          { pins, rotate, protect, pastGames: past, seasons: stats.seasons || [] }, { onProgress: (x) => { if (run.current === me) setProgress(x); } });
         if (run.current !== me) return;
         setRes(r); setBusy(false);
       })();
@@ -885,7 +899,7 @@
     const limit = g.runLimit === undefined ? 7 : g.runLimit;
 
     return html`<${Sheet} title="Suggested batting order" onClose=${onClose} tall>
-      <div className="dim small" style=${{ marginBottom: 6 }}>${g.innings} innings · ${limit ? limit + "-run limit" : "no run limit"} · simulated over ${res ? res.games.toLocaleString() : "thousands of"} games. ${rated < players.length ? `${players.length - rated} kid${players.length - rated === 1 ? "" : "s"} have no ratings and count as average.` : ""}</div>
+      <div className="dim small" style=${{ marginBottom: 6 }}>${g.innings} innings · ${limit ? limit + "-run limit" : "no run limit"} · simulated over ${res ? res.games.toLocaleString() : "thousands of"} games. ${(stats.seasons || []).length ? `Uses your ratings plus stats from ${(stats.seasons || []).map((x) => x.label).join(", ")}${res && res.usedStats < players.length ? ` (${players.length - res.usedStats} kid${players.length - res.usedStats === 1 ? "" : "s"} with no stats lean on ratings)` : ""}.` : "Ratings only, no stats loaded yet."} ${rated < players.length ? `${players.length - rated} kid${players.length - rated === 1 ? "" : "s"} have no ratings and count as average.` : ""}</div>
       <div className="row" style=${{ flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
         <${Chip} small on=${rotate} onClick=${() => setRotate(!rotate)}>${rotate ? "✓ " : ""}Rotate the bottom<//>
         <${Chip} small on=${protect} onClick=${() => setProtect(!protect)}>${protect ? "✓ " : ""}Protect nervous hitters<//>
@@ -940,6 +954,95 @@
           </div>`;
         })}
       </div>
+    <//>`;
+  }
+
+  /* ============================================================ */
+  /*  GameChanger stats import                                     */
+  /* ============================================================ */
+  function StatsSheet({ team, stats, setStats, canEdit, say, onClose }) {
+    const [draft, setDraft] = useState(null);   // {label, current, parsed, pairs}
+    const [err, setErr] = useState("");
+    const seasons = stats.seasons || [];
+
+    const pick = (e) => {
+      const f = e.target.files && e.target.files[0];
+      e.target.value = "";
+      if (!f) return;
+      if (!canEdit) { setErr("Sign in as a coach (above) to import."); return; }
+      const rd = new FileReader();
+      rd.onload = () => {
+        const parsed = C.parseGcStats(String(rd.result || ""));
+        if (parsed.error) { setErr(parsed.error); setDraft(null); return; }
+        setErr("");
+        const m = (f.name || "").match(/(spring|summer|fall|winter)[ _-]*(\d{4})/i);
+        const label = m ? `${m[1][0].toUpperCase()}${m[1].slice(1).toLowerCase()} ${m[2]}` : "";
+        const pairs = C.matchStatsToRoster(team.roster, parsed.players).map((x) => ({ ...x, choice: x.playerId || "" }));
+        setDraft({ label, current: false, parsed, pairs });
+      };
+      rd.onerror = () => setErr("Couldn't read that file.");
+      rd.readAsText(f);
+    };
+
+    const save = () => {
+      const label = (draft.label || "").trim() || "Imported stats";
+      const id = label.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+      const players = {}, show = {};
+      draft.pairs.forEach((x) => { if (x.choice) { players[x.choice] = x.row.counts; show[x.choice] = x.row.show; } });
+      const season = { id, label, weight: draft.current ? 1 : 0.7, roeTracked: draft.parsed.roeTracked, importedAt: new Date().toISOString(), players, show };
+      setStats((st) => ({ ...st, seasons: [...((st && st.seasons) || []).filter((x) => x.id !== id), season] }));
+      say(`${label}: ${Object.keys(players).length} players' stats saved`);
+      setDraft(null);
+    };
+
+    const setWeight = (id, current) => setStats((st) => ({ ...st, seasons: st.seasons.map((x) => (x.id === id ? { ...x, weight: current ? 1 : 0.7 } : x)) }));
+    const remove = (id) => setStats((st) => ({ ...st, seasons: st.seasons.filter((x) => x.id !== id) }));
+
+    return html`<${Sheet} title="GameChanger stats" onClose=${onClose} tall>
+      ${!draft ? html`
+        <div className="dim small" style=${{ lineHeight: 1.45, marginBottom: 8 }}>
+          In GameChanger (Staff only): team → <b>Stats → Export Stats</b>. Then pick the .csv here. Re-importing a season with the same name replaces it, so export again any time for updated totals.
+        </div>
+        <label className="chip blue" style=${{ width: "100%", padding: 12, cursor: "pointer" }}>
+          Choose a stats file
+          <input id="stats-file" type="file" accept=".csv,text/csv" onChange=${pick} style=${{ display: "none" }} />
+        </label>
+        ${err ? html`<div className="panel red small" style=${{ marginTop: 10 }}>${err}</div>` : null}
+        <div className="sec-t">Loaded</div>
+        ${!seasons.length ? html`<div className="dim small">None yet. Suggestions use ratings only.</div>` : null}
+        <div className="list">
+          ${seasons.map((x) => html`<div key=${x.id} className="arow">
+            <div className="arow-h"><span className="nm">${x.label}</span><span className="dim small">${Object.keys(x.players || {}).length} players${x.roeTracked ? "" : " · errors not scored"}</span></div>
+            <div className="row" style=${{ gap: 6 }}>
+              <button className=${"chip sm" + (x.weight >= 1 ? " on" : "")} onClick=${() => setWeight(x.id, true)}>This season</button>
+              <button className=${"chip sm" + (x.weight < 1 ? " on" : "")} onClick=${() => setWeight(x.id, false)}>Past season</button>
+              <span className="grow"></span>
+              <button className="xb" onClick=${() => remove(x.id)} aria-label="Remove">✕</button>
+            </div>
+          </div>`)}
+        </div>
+        <div className="dim small" style=${{ marginTop: 8, lineHeight: 1.45 }}>Past seasons count for less, since kids change year to year. Walk and strikeout numbers take over from your ratings quickly; power takes a lot more at-bats.</div>`
+      : html`
+        <${Field} label="Season name"><input id="season-label" value=${draft.label} onChange=${(e) => setDraft({ ...draft, label: e.target.value })} placeholder="Spring 2027" /><//>
+        <div className="row" style=${{ gap: 6, marginBottom: 6 }}>
+          <button className=${"chip sm" + (draft.current ? " on" : "")} onClick=${() => setDraft({ ...draft, current: true })}>This season</button>
+          <button className=${"chip sm" + (!draft.current ? " on" : "")} onClick=${() => setDraft({ ...draft, current: false })}>Past season</button>
+        </div>
+        ${!draft.parsed.roeTracked ? html`<div className="dim small" style=${{ marginBottom: 6 }}>Errors weren't scored in this file, so reaching on an error counts as a hit. The app accounts for that.</div>` : null}
+        <div className="sec-t">Match players</div>
+        <div className="list">
+          ${draft.pairs.map((x, i) => html`<div key=${i} className="row" style=${{ padding: "4px 0", gap: 8 }}>
+            <span style=${{ flex: 1, minWidth: 0 }}><b style=${{ fontSize: 13 }}>${x.row.first} ${x.row.last}</b> <span className="dim small">#${x.row.number} · ${x.row.counts.pa} PA</span></span>
+            <select value=${x.choice} onChange=${(e) => { const pairs = draft.pairs.map((y, j) => (j === i ? { ...y, choice: e.target.value } : y)); setDraft({ ...draft, pairs }); }}>
+              <option value="">Not on team</option>
+              ${team.roster.map((p) => html`<option key=${p.id} value=${p.id}>${p.name}</option>`)}
+            </select>
+          </div>`)}
+        </div>
+        <div className="row" style=${{ marginTop: 12, gap: 8 }}>
+          <${Chip} onClick=${() => setDraft(null)}>Cancel<//>
+          <${Chip} kind="blue" onClick=${save} style=${{ flex: 1, padding: 12 }}>Save ${draft.pairs.filter((x) => x.choice).length} players<//>
+        </div>`}
     <//>`;
   }
 
@@ -1057,6 +1160,7 @@
       </div>
       <div className="dim small" style=${{ marginTop: 8 }}>Positions each kid can play are set on the Depth tab.</div>
       <${Chip} onClick=${() => setSheet("ratings")} style=${{ width: "100%", marginTop: 12, padding: 11 }}>Player ratings (for batting order)<//>
+      <${Chip} onClick=${() => setSheet("stats")} style=${{ width: "100%", marginTop: 8, padding: 11 }}>GameChanger stats<//>
     <//>`;
   }
 
