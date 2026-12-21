@@ -408,7 +408,9 @@
     const n = H.length;
     const values = H.map((h) => h.value);
     // research-based starting order when one is given (and legal); otherwise best-first under the rules
-    const seedOrd = rules.seed && feasible(rules.seed, rules) ? rules.seed.slice() : seedOrder(values, rules, n);
+    let seedOrd = rules.seed && feasible(rules.seed, rules) ? rules.seed.slice() : seedOrder(values, rules, n);
+    // a coach's pins always win: if they make the strength-throughout rules impossible, drop those rules (keep pins)
+    if (!feasible(seedOrd, rules) && rules.bal) { rules = { ...rules, bal: null }; seedOrd = seedOrder(values, rules, n); }
     let best = seedOrd.slice();
     const seedOk = feasible(best, rules);
     const evalOpts = { ...opt, games: opt.searchGames || 2500, seed: seed0 };

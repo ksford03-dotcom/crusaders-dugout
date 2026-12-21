@@ -895,6 +895,7 @@
     const [rotate, setRotate] = useState(true);
     const [style, setStyle] = useState(() => { try { return localStorage.getItem("cru:lineupStyle") || "balanced"; } catch (e) { return "balanced"; } });
     const [pins, setPins] = useState({});
+    const [choosing, setChoosing] = useState(null);   // kid whose spot picker is open
     const [busy, setBusy] = useState(true);
     const [progress, setProgress] = useState(0);
     const [res, setRes] = useState(null);
@@ -953,12 +954,16 @@
           ? html`The ${res.style === "balanced" ? "best-bats-on-top" : "strength-throughout"} order projects about the same (${f2(res.runs.other)}), so pick the one you believe in.`
           : diff > 0 ? html`The ${res.style === "balanced" ? "best-bats-on-top" : "strength-throughout"} order projects ${diff.toFixed(2)} more runs a game (${f2(res.runs.other)}).`
           : html`That beats the ${res.style === "balanced" ? "best-bats-on-top" : "strength-throughout"} order by ${(-diff).toFixed(2)} runs a game.`}</div>
-        <div className="dim small" style=${{ margin: "8px 0 4px" }}>Tap 📌 to lock a kid into his spot and re-run.</div>
+        <div className="dim small" style=${{ margin: "8px 0 4px" }}>Tap 📌 to lock a kid into any spot; the rest of the order is rebuilt around him. Tap a lit 📌 to unlock.</div>
         <div className="list">
-          ${res.order.map((o) => html`<div key=${o.id} className="srow" style=${{ alignItems: "flex-start" }}>
+          ${res.order.map((o) => html`<div key=${o.id} className="srow" style=${{ alignItems: "flex-start", flexWrap: "wrap" }}>
             <span className="num" style=${{ marginTop: 1 }}>${o.slot + 1}</span>
             <span style=${{ flex: 1, minWidth: 0 }}><b style=${{ fontSize: 13 }}>${o.name}</b> <span className=${"tier tier-" + o.tier}>${o.tier === "A" ? "top third" : o.tier === "C" ? "bottom" : "middle"}</span><div className="dim small">${o.why.length ? o.why.join(" · ") : "solid middle-of-the-team bat"}</div></span>
-            <button className=${"pin" + (pins[o.id] === o.slot ? " on" : "")} onClick=${() => togglePin(o.id, o.slot)} aria-label="Lock in this spot">📌</button>
+            <button className=${"pin" + (pins[o.id] != null ? " on" : "")} onClick=${() => { if (pins[o.id] != null) { setPins((p) => { const n = { ...p }; delete n[o.id]; return n; }); setChoosing(null); } else setChoosing(choosing === o.id ? null : o.id); }} aria-label="Lock into a spot">📌</button>
+            ${choosing === o.id ? html`<div className="slotpick">
+              <span className="dim small">Lock ${o.name} into spot:</span>
+              <div className="slotnums">${res.order.map((_, k) => html`<button key=${k} className=${k === o.slot ? "cur" : ""} onClick=${() => { togglePin(o.id, k); setChoosing(null); }}>${k + 1}</button>`)}</div>
+            </div>` : null}
           </div>`)}
         </div>
         ${res.due.length ? html`<div className="dim small" style=${{ marginTop: 8 }}>Due out of the bottom three after two straight games there: ${res.due.map((id) => (team.roster.find((p) => p.id === id) || {}).name).filter(Boolean).join(", ")}.</div>` : null}
