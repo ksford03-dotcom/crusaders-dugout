@@ -394,13 +394,14 @@
         : tab === "bat" ? html`<${Batting} ...${ctx} />`
         : tab === "depth" ? html`<${Depth} ...${ctx} />`
         : tab === "sched" ? html`<${Schedule} ...${ctx} />`
+        : tab === "insights" ? (window.CRU_INSIGHTS ? html`<${window.CRU_INSIGHTS.InsightsTab} ctx=${ctx} Splits=${Insights} />` : html`<${Notice} title="Insights didn't load">Reopen the app.<//>`)
         : html`<${Season} ...${ctx} />`;
     }
 
     return html`
       <div className="app">
         <${Header} ...${ctx} note=${note} />
-        <main className=${"main" + (tab === "season" ? " scroll" : "")}>${body}</main>
+        <main className=${"main" + (tab === "season" || tab === "insights" ? " scroll" : "")}>${body}</main>
         <${TabBar} tab=${tab} setTab=${setTab} />
         ${sheet === "setup" && html`<${SetupSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "card" && g && html`<${CardSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
@@ -442,7 +443,7 @@
   }
 
   function TabBar({ tab, setTab }) {
-    const tabs = [["game", "Dugout"], ["plan", "Plan"], ["bat", "Batting"], ["depth", "Depth"], ["sched", "Schedule"], ["season", "Stats"]];
+    const tabs = [["game", "Dugout"], ["plan", "Plan"], ["bat", "Batting"], ["depth", "Depth"], ["sched", "Schedule"], ["season", "Stats"], ["insights", "Insights"]];
     return html`<nav className="tabs">${tabs.map(([k, l]) => html`<button key=${k} className=${"tab" + (tab === k ? " on" : "")} onClick=${() => setTab(k)}>${l}</button>`)}</nav>`;
   }
 
@@ -1105,7 +1106,7 @@
     const res = g.us > g.them ? "W" : g.us < g.them ? "L" : "T";
     const ls = box.linescore;
     const tot = bat.reduce((t, b) => { ["ab", "r", "h", "rbi", "bb", "so", "d2", "d3", "hr", "sb", "hbp"].forEach((k) => { t[k] = (t[k] || 0) + (b[k] || 0); }); return t; }, {});
-    const xtra = (b) => [b.d2 ? `${b.d2 > 1 ? b.d2 : ""}2B` : "", b.d3 ? `${b.d3 > 1 ? b.d3 : ""}3B` : "", b.hr ? `${b.hr > 1 ? b.hr : ""}HR` : "", b.sb ? `${b.sb} SB` : "", b.hbp ? "HBP" : ""].filter(Boolean).join(", ");
+    const xtra = (b) => [b.d2 ? `${b.d2 > 1 ? b.d2 + " " : ""}2B` : "", b.d3 ? `${b.d3 > 1 ? b.d3 + " " : ""}3B` : "", b.hr ? `${b.hr > 1 ? b.hr + " " : ""}HR` : "", b.sb ? `${b.sb} SB` : "", b.hbp ? "HBP" : ""].filter(Boolean).join(", ");
     return html`<${Sheet} title=${`${g.home === false ? "@" : "vs."} ${g.opp || g.opponent || ""}`} onClose=${onClose} tall>
       <div className="row" style=${{ gap: 10, alignItems: "baseline", marginBottom: 6 }}>
         <span style=${{ fontSize: 22, fontWeight: 800 }} className=${res === "W" ? "wtxt" : res === "L" ? "ltxt" : ""}>${res} ${g.us}-${g.them}</span>
@@ -1245,8 +1246,8 @@
   /* ============================================================ */
   /*  Insights: records split by runs, game type, month, starter   */
   /* ============================================================ */
-  function Insights({ team, stats, setStats, canEdit, list, scope }) {
-    const nameOf = (id) => { if (String(id).startsWith("guest:")) return String(id).slice(6) + " (guest)"; const p = team.roster.find((x) => x.id === id); return p ? p.name : "?"; };
+  function Insights({ team, stats, setStats, canEdit, list, scope, nameFmt }) {
+    const nameOf = nameFmt || ((id) => { if (String(id).startsWith("guest:")) return String(id).slice(6) + " (guest)"; const p = team.roster.find((x) => x.id === id); return p ? p.name : "?"; });
     const [editing, setEditing] = useState(false);
     if (!list.length) return null;
     const ins = C.insights(list);
@@ -1262,7 +1263,7 @@
     const patch = (g, ch) => setStats((st) => ({ ...st, seasons: st.seasons.map((se) => (se.id !== g.ref ? se : { ...se, games: se.games.map((x, j) => (j === g.idx ? { ...x, ...ch } : x)) })) }));
     const pretty = (d) => { const [y, m, dd] = String(d).split("-").map(Number); return y ? `${m}/${dd}` : d; };
     return html`
-      <div className="sec-t row" style=${{ justifyContent: "space-between" }}><span>Insights</span><span className="dim small">${scope}</span></div>
+      <div className="sec-t row" style=${{ justifyContent: "space-between", marginTop: 18 }}><span>Records by split</span><span className="dim small">${scope}</span></div>
       <div className="panel">
         <div className="small" style=${{ marginBottom: 8 }}><b>${recTxt(ins.all)}</b> · ${ins.all.rf} runs for, ${ins.all.ra} against (${ins.all.rf - ins.all.ra >= 0 ? "+" : ""}${ins.all.rf - ins.all.ra}) · ${(ins.all.rf / ins.all.n).toFixed(1)} R/G scored, ${(ins.all.ra / ins.all.n).toFixed(1)} allowed</div>
         ${ins.groups.map((gr) => html`<div key=${gr.title} style=${{ marginBottom: 10 }}>
@@ -1549,7 +1550,6 @@
           <span className="dim">›</span>
         </div>`)}
       </div>` : null}
-      <${Insights} ...${ctx} list=${list} scope=${(season === "all" ? "All seasons" : season) + (kind === "all" ? "" : kind === "league" ? " · League" : " · Tournament")} />
       <${PlayerStats} ...${ctx} season=${season} />
       <div className="dim small" style=${{ textAlign: "center", margin: "16px 0 4px", opacity: .6 }}>App version ${window.CRU_VERSION || "?"}</div>
       <div className="sec-t">Sit totals <span className="dim small">(${season === "all" ? "all" : season} final games in the app)</span></div>

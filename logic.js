@@ -8,7 +8,6 @@
   const OUTFIELD = ["LF", "CF", "RF"];
   const POSITIONS = [...INFIELD, ...OUTFIELD];
   const OUT_REASONS = ["Can't make it", "Injured", "Sick", "Suspended"];
-  const DEFAULT_CODE = "GODGIVEN";
 
   const DEFAULT_NAMES = [
     "JACK VU", "GRAYSON", "DOMINIC", "BECKETT", "RYDER", "ZANDER",
@@ -73,7 +72,6 @@
     const roster = o.roster || DEFAULT_NAMES.map((name) => ({ id: uid(), name }));
     return {
       name: o.name || "CRUSADERS",
-      editCode: o.editCode || DEFAULT_CODE,
       roster,
       depth: o.depth || defaultDepth(roster),
       order: o.order || [],            // schedule order of game ids
@@ -92,7 +90,6 @@
     });
     return {
       name: t.name || "CRUSADERS",
-      editCode: t.editCode || DEFAULT_CODE,
       roster,
       depth,
       order: Array.isArray(t.order) ? t.order : [],
@@ -914,7 +911,7 @@
   };
 
   const api = {
-    BENCH, INFIELD, OUTFIELD, POSITIONS, OUT_REASONS, DEFAULT_CODE, DEFAULT_NAMES,
+    BENCH, INFIELD, OUTFIELD, POSITIONS, OUT_REASONS, DEFAULT_NAMES,
     uid, todayISO, addDays, pretty, posKind,
     makeGame, makeTeam, defaultDepth, normalizeTeam, normalizeGame,
     canPlay, depthRank, isOut, available, posOf, benchIn, nameOf,

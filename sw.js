@@ -1,8 +1,8 @@
 /* Keeps the app opening at a field with no signal. Always tries the network
    first, so updates show up as soon as you're online; falls back to the last
    copy it saw. Never touches the database requests. */
-const CACHE = "cru-shell-v15";
-const SHELL = ["./", "index.html", "app.js?v=15", "logic.js?v=15", "lineup.js?v=15", "logo.js?v=15", "config.js?v=15", "manifest.webmanifest", "icon-192.png", "apple-touch-icon.png"];
+const CACHE = "cru-shell-v16";
+const SHELL = ["./", "index.html", "app.js?v=16", "logic.js?v=16", "lineup.js?v=16", "analytics.js?v=16", "insights.js?v=16", "logo.js?v=16", "config.js?v=16", "manifest.webmanifest", "icon-192.png", "apple-touch-icon.png"];
 
 self.addEventListener("install", (e) => {
   // cache: "reload" skips the browser's own HTTP cache (GitHub Pages lets it keep files 10 minutes)
