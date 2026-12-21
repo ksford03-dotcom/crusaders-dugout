@@ -562,6 +562,46 @@
     return { players, roeTracked: teamRoe > 0 };
   }
 
+
+  /* ---------- season insights: records split by what happened ---------- */
+  // games: [{ date, opp, home, us, them, starter }]
+  function insights(games) {
+    const fin = games.filter((g) => g.us != null && g.them != null);
+    const rec = (list) => {
+      const r = { w: 0, l: 0, t: 0, n: list.length, rf: 0, ra: 0 };
+      list.forEach((g) => { r.rf += g.us; r.ra += g.them; if (g.us > g.them) r.w++; else if (g.us < g.them) r.l++; else r.t++; });
+      return r;
+    };
+    const bucket = (key, ranges) => ranges.map(([lo, hi, label]) => ({ label, ...rec(fin.filter((g) => g[key] >= lo && g[key] <= hi)) })).filter((x) => x.n);
+    const out = { all: rec(fin), groups: [] };
+    if (!fin.length) return out;
+    out.groups.push({ title: "When we score", rows: bucket("us", [[0, 4, "0–4 runs"], [5, 7, "5–7 runs"], [8, 10, "8–10 runs"], [11, 99, "11+ runs"]]) });
+    out.groups.push({ title: "When they score", rows: bucket("them", [[0, 3, "0–3 runs"], [4, 6, "4–6 runs"], [7, 9, "7–9 runs"], [10, 99, "10+ runs"]]) });
+    const margin = (g) => Math.abs(g.us - g.them);
+    out.groups.push({ title: "Game type", rows: [
+      { label: "One-run games", ...rec(fin.filter((g) => margin(g) === 1)) },
+      { label: "Decided by 2–4", ...rec(fin.filter((g) => margin(g) >= 2 && margin(g) <= 4)) },
+      { label: "Decided by 5+", ...rec(fin.filter((g) => margin(g) >= 5)) },
+      { label: "Home (vs.)", ...rec(fin.filter((g) => g.home === true)) },
+      { label: "Away (@)", ...rec(fin.filter((g) => g.home === false)) },
+    ].filter((x) => x.n) });
+    const months = {};
+    fin.forEach((g) => { const m = String(g.date || "").slice(0, 7); if (m) (months[m] = months[m] || []).push(g); });
+    const MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+    out.groups.push({ title: "By month", rows: Object.keys(months).sort().map((m) => ({ label: MON[Number(m.slice(5, 7)) - 1], ...rec(months[m]) })) });
+    const st = {};
+    fin.forEach((g) => { if (g.starter) (st[g.starter] = st[g.starter] || []).push(g); });
+    const srows = Object.keys(st).map((id) => ({ id, ...rec(st[id]) })).sort((a, b) => b.n - a.n || (b.w / b.n) - (a.w / a.n));
+    out.starters = srows;
+    out.noStarter = fin.filter((g) => !g.starter).length;
+    return out;
+  }
+  // a game from this app → insights shape; the starter is whoever plays P in the 1st inning
+  function gameForInsights(g) {
+    const starter = Object.keys(g.plan || {}).find((id) => (g.plan[id] || [])[0] === "P") || g.starter || null;
+    return { date: g.date, opp: g.opponent, home: g.home == null ? null : !!g.home, us: g.us, them: g.them, starter };
+  }
+
   /* pair export rows with roster players: first name (either way round, so
      ALEX matches Alexander), jersey number breaks ties */
   function matchStatsToRoster(roster, rows) {
@@ -597,7 +637,7 @@
     enforceUnique, enforceUniqueGame, setPosIn, copyInning, copyForward, addInningCopy, dropInning,
     fillInning, autoRotate, addInning, candidates, nextUp, coverSpot, setOutIn, bringInTo,
     inningAudit, gameStatus, seasonBenchSeed, resultOf, record, moveInList, lineupText, orderedRoster,
-    parseICS, classifyEvent, planImport, fmtTime, parseCSV, parseGcStats, matchStatsToRoster, SHOW_COLS, PITCH_COLS,
+    parseICS, classifyEvent, planImport, fmtTime, parseCSV, parseGcStats, matchStatsToRoster, SHOW_COLS, PITCH_COLS, insights, gameForInsights,
   };
   root.CRU = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;

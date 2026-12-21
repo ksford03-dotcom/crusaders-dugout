@@ -211,6 +211,12 @@ select{font:inherit;color:var(--chalk);background:rgba(255,255,255,.08);border:1
 .stbl .stick{position:sticky;left:0;text-align:left;background:var(--night2);font-weight:800;z-index:1;max-width:130px;overflow:hidden;text-overflow:ellipsis}
 .stbl th.stick{z-index:2}
 .stbl tbody tr{cursor:pointer}.stbl tbody tr:active td{background:rgba(47,107,232,.18)}
+.insrow{display:grid;grid-template-columns:minmax(0,1fr) 64px auto 34px;align-items:center;gap:8px;font-size:13px;padding:3px 0}
+.insrow .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.insrow select{max-width:130px;grid-column:span 3}
+.insbar{height:7px;border-radius:4px;background:rgba(255,255,255,.1);overflow:hidden}.insbar i{display:block;height:100%;background:var(--blue)}
+.insrow b{font-variant-numeric:tabular-nums;text-align:right}
+.wtxt{color:#3ecf7a}.ltxt{color:#ff6b6b}
 .kv{display:grid;grid-template-columns:1fr auto;gap:3px 12px;font-size:13px}
 .kv span{color:var(--line)}.kv b{text-align:right;font-variant-numeric:tabular-nums}
 .card{white-space:pre-wrap;font:600 12px/1.4 ui-monospace,Menlo,Consolas,monospace;background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.12);border-radius:8px;padding:10px;color:var(--chalk)}

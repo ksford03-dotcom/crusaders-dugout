@@ -996,7 +996,11 @@
         if (x.row.pitching) pitch[x.choice] = x.row.pitching;
       });
       const season = { id, label, weight: draft.current ? 1 : 0.7, roeTracked: draft.parsed.roeTracked, importedAt: new Date().toISOString(), players, show, pitch };
-      setStats((st) => ({ ...st, seasons: [...((st && st.seasons) || []).filter((x) => x.id !== id), season] }));
+      setStats((st) => {
+        const old = ((st && st.seasons) || []).find((x) => x.id === id);
+        if (old && old.games) season.games = old.games;   // keep game results and starters on re-import
+        return { ...st, seasons: [...((st && st.seasons) || []).filter((x) => x.id !== id), season] };
+      });
       say(`${label}: ${Object.keys(players).length} players' stats saved`);
       setDraft(null);
     };
@@ -1050,6 +1054,64 @@
           <${Chip} kind="blue" onClick=${save} style=${{ flex: 1, padding: 12 }}>Save ${draft.pairs.filter((x) => x.choice).length} players<//>
         </div>`}
     <//>`;
+  }
+
+  /* ============================================================ */
+  /*  Insights: records split by runs, game type, month, starter   */
+  /* ============================================================ */
+  function Insights({ team, games, stats, setStats, canEdit }) {
+    const nameOf = (id) => { const p = team.roster.find((x) => x.id === id); return p ? p.name : "?"; };
+    const appGames = games.filter((x) => x.status === "final" && x.us != null && x.them != null);
+    const sets = [];
+    if (appGames.length) sets.push({ id: "app", label: "This season", games: appGames.map(C.gameForInsights), editable: false });
+    ((stats && stats.seasons) || []).forEach((se) => { if (se.games && se.games.length) sets.push({ id: se.id, label: se.label, games: se.games, editable: true }); });
+    const [sid, setSid] = useState(null);
+    const [editing, setEditing] = useState(false);
+    if (!sets.length) return null;
+    const set = sets.find((x) => x.id === sid) || sets[0];
+    const ins = C.insights(set.games);
+    const pct = (r) => (r.n ? Math.round((r.w + r.t / 2) / r.n * 100) : 0);
+    const recTxt = (r) => `${r.w}-${r.l}${r.t ? "-" + r.t : ""}`;
+    const Row = ({ label, r }) => html`<div className="insrow">
+      <span className="nm">${label}</span>
+      <span className="insbar"><i style=${{ width: pct(r) + "%" }}></i></span>
+      <b>${recTxt(r)}</b>
+      <span className="dim small">${r.n} G</span>
+    </div>`;
+    const setStarter = (i, id) => setStats((st) => ({ ...st, seasons: st.seasons.map((se) => (se.id !== set.id ? se : { ...se, games: se.games.map((g, j) => (j === i ? { ...g, starter: id || null } : g)) })) }));
+    const pretty = (d) => { const [y, m, dd] = String(d).split("-").map(Number); return y ? `${m}/${dd}` : d; };
+    return html`
+      <div className="sec-t row" style=${{ justifyContent: "space-between" }}>
+        <span>Insights</span>
+        ${sets.length > 1 ? html`<span className="row" style=${{ gap: 4 }}>${sets.map((x) => html`<button key=${x.id} className=${"chip sm" + (x.id === set.id ? " on" : "")} onClick=${() => { setSid(x.id); setEditing(false); }}>${x.label}</button>`)}</span>` : html`<span className="dim small">${set.label}</span>`}
+      </div>
+      <div className="panel">
+        <div className="small" style=${{ marginBottom: 8 }}><b>${recTxt(ins.all)}</b> · ${ins.all.rf} runs for, ${ins.all.ra} against (${ins.all.rf - ins.all.ra >= 0 ? "+" : ""}${ins.all.rf - ins.all.ra}) · ${(ins.all.rf / ins.all.n).toFixed(1)} R/G scored, ${(ins.all.ra / ins.all.n).toFixed(1)} allowed</div>
+        ${ins.groups.map((gr) => html`<div key=${gr.title} style=${{ marginBottom: 10 }}>
+          <div className="dim small" style=${{ fontWeight: 700, marginBottom: 3 }}>${gr.title}</div>
+          ${gr.rows.map((r) => html`<${Row} key=${r.label} label=${r.label} r=${r} />`)}
+        </div>`)}
+        <div style=${{ marginBottom: 4 }}>
+          <div className="dim small" style=${{ fontWeight: 700, marginBottom: 3 }}>By starting pitcher</div>
+          ${ins.starters.length ? ins.starters.map((r) => html`<div key=${r.id}>
+            <${Row} label=${nameOf(r.id)} r=${r} />
+            <div className="dim small" style=${{ margin: "-2px 0 4px 2px" }}>${(r.ra / r.n).toFixed(1)} runs allowed, ${(r.rf / r.n).toFixed(1)} scored per game</div>
+          </div>`) : html`<div className="dim small">No starters recorded yet.</div>`}
+          ${ins.noStarter && ins.starters.length ? html`<div className="dim small">${ins.noStarter} game${ins.noStarter === 1 ? "" : "s"} with no starter recorded.</div>` : null}
+          ${set.editable && canEdit ? html`<button className="chip sm" style=${{ marginTop: 6 }} onClick=${() => setEditing((e) => !e)}>${editing ? "Done" : "Set starting pitchers"}</button>` : null}
+          ${!set.editable ? html`<div className="dim small" style=${{ marginTop: 4 }}>Starter = whoever is at P in the 1st inning of the plan.</div>` : null}
+        </div>
+        ${editing ? html`<div style=${{ marginTop: 8 }}>
+          ${set.games.map((g, i) => html`<div key=${i} className="insrow">
+            <span className="nm">${pretty(g.date)} ${g.home === false ? "@" : "vs."} ${g.opp} <span className=${g.us > g.them ? "wtxt" : "ltxt"}>${g.us > g.them ? "W" : g.us < g.them ? "L" : "T"} ${g.us}-${g.them}</span></span>
+            <select value=${g.starter || ""} onChange=${(e) => setStarter(i, e.target.value)}>
+              <option value="">—</option>
+              ${team.roster.map((p) => html`<option key=${p.id} value=${p.id}>${p.name}</option>`)}
+            </select>
+          </div>`)}
+        </div>` : null}
+        <div className="dim small" style=${{ marginTop: 8 }}>Small samples: with a handful of games, a record can be luck. The bar shows win %.</div>
+      </div>`;
   }
 
   /* ============================================================ */
@@ -1232,6 +1294,7 @@
           </div>`;
         })}
       </div>
+      <${Insights} ...${ctx} />
       <${PlayerStats} ...${ctx} />
       <div className="sec-t">Sit totals <span className="dim small">(final games only)</span></div>
       <div className="slist">
