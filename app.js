@@ -159,7 +159,10 @@
     }, [queue]);
 
     const setRatings = useCallback((fn) => {
-      const next = typeof fn === "function" ? fn(ratingsRef.current) : fn;
+      const raw = typeof fn === "function" ? fn(ratingsRef.current) : fn;
+      // notes are private now (private_notes table): never write them into the public ratings doc
+      const next = {};
+      Object.keys(raw || {}).forEach((id) => { const { notes, ...rest } = raw[id] || {}; next[id] = rest; });
       ratingsRef.current = next;
       setRatingsRaw(next); queue("meta/ratings", { players: next });
     }, [queue]);
@@ -208,6 +211,35 @@
     };
     const signOut = async () => { await sb.auth.signOut(); };
     return { email, isEditor, ready, emailRef, signIn, changePassword, signOut };
+  }
+
+
+  /* Private notes: one row per signed-in coach, readable only by that coach (RLS on private_notes) */
+  function useNotes(A) {
+    const [notes, setNotesRaw] = useState({});
+    const [loaded, setLoaded] = useState(false);
+    const timer = useRef(null), latest = useRef({});
+    useEffect(() => {
+      setNotesRaw({}); latest.current = {}; setLoaded(false);
+      if (!sb || !A.email) return;
+      let off = false;
+      sb.from("private_notes").select("data").maybeSingle().then(({ data, error }) => {
+        if (off || error) return;
+        const d = (data && data.data && data.data.players) || {};
+        latest.current = d; setNotesRaw(d); setLoaded(true);
+      });
+      return () => { off = true; };
+    }, [A.email]);
+    const setNote = useCallback((pid, text) => {
+      const next = { ...latest.current, [pid]: text };
+      if (!text) delete next[pid];
+      latest.current = next; setNotesRaw(next);
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => {
+        sb.from("private_notes").upsert({ owner: A.emailRef.current, data: { players: latest.current }, updated_at: new Date().toISOString() });
+      }, 700);
+    }, [A.emailRef]);
+    return { notes, setNote, notesOn: !!A.email && loaded };
   }
 
   /* ============================================================ */
@@ -270,6 +302,7 @@
   /* ============================================================ */
   function App() {
     const A = useAuth();
+    const N = useNotes(A);
     const S = useSync(A);
     const { team, games } = S;
     const [tab, setTabRaw] = useState(ls.get(LS.tab) || "game");
@@ -344,7 +377,7 @@
     }));
 
 
-    const ctx = { S, A, team, games, ordered, g, canEdit, setGame, setTeam, setActive, addGame, removeGame, moveGame, say, setSheet, view, setView, ratings: S.ratings || {}, setRatings, stats: S.stats || { seasons: [] }, setStats };
+    const ctx = { S, A, team, games, ordered, g, canEdit, setGame, setTeam, setActive, addGame, removeGame, moveGame, say, setSheet, view, setView, ratings: S.ratings || {}, setRatings, stats: S.stats || { seasons: [] }, setStats, notes: N.notes, setNote: N.setNote, notesOn: N.notesOn };
 
     /* ---- screens that replace the app ---- */
     let body;
@@ -928,7 +961,7 @@
   /* ============================================================ */
   /*  Player ratings                                               */
   /* ============================================================ */
-  function RatingsSheet({ team, ratings, setRatings, onClose }) {
+  function RatingsSheet({ team, ratings, setRatings, notes, setNote, notesOn, onClose }) {
     const [open, setOpen] = useState(null);
     const set = (id, patch) => setRatings((r) => ({ ...r, [id]: { ...(r[id] || {}), ...patch } }));
     return html`<${Sheet} title="Player ratings" onClose=${onClose} tall>
@@ -950,7 +983,7 @@
                 <button className=${"chip sm" + (r.aggressive ? " on" : "")} onClick=${() => set(p.id, { aggressive: !r.aggressive })}>${r.aggressive ? "✓ " : ""}Aggressive runner</button>
                 <button className=${"chip sm" + (r.vsSlow ? " on" : "")} onClick=${() => set(p.id, { vsSlow: !r.vsSlow })}>${r.vsSlow ? "✓ " : ""}Struggles vs slow pitching</button>
               </div>
-              <textarea id=${"notes-" + p.id} className="notes" rows="2" value=${r.notes || ""} onChange=${(e) => set(p.id, { notes: e.target.value })} placeholder="Notes"></textarea>
+              ${notesOn ? html`<textarea id=${"notes-" + p.id} className="notes" rows="2" value=${notes[p.id] || ""} onChange=${(e) => setNote(p.id, e.target.value)} placeholder="Private notes (only you can see these)"></textarea>` : null}
             </div>` : null}
           </div>`;
         })}
@@ -1197,7 +1230,7 @@
     "1ST2OUT": "Innings, 2 outs in first 3 batters", "SB": "Steals allowed", "CS": "Caught stealing", "PIK": "Pickoffs", "LOB": "Left on base", "IP": "Innings" };
   const LABEL = { "K-L": "K looking", "C%": "Contact %", "QAB%": "Quality AB %", "PS/PA": "Pitches/PA", "2S+3%": "Battles with 2 strikes %", "6+%": "6+ pitch ABs %", "BA/RISP": "AVG, runners on 2nd/3rd", "2OUTRBI": "2-out RBI", "LOB": "Left on base", "TB": "Total bases" };
 
-  function PlayerSheet({ team, stats, ratings, g, pid, setSheet, onClose }) {
+  function PlayerSheet({ team, stats, ratings, notes, g, pid, setSheet, onClose }) {
     const p = team.roster.find((x) => x.id === pid);
     if (!p) return null;
     const seasons = (stats && stats.seasons) || [];
@@ -1229,7 +1262,7 @@
         ${L.TRAITS.map(([k, l]) => html`<${React.Fragment} key=${k}><span>${l}</span><b>${L.num(r[k]) || "–"}</b><//>`)}
       </div>
       ${r.aggressive || r.vsSlow ? html`<div className="dim small" style=${{ marginTop: 4 }}>${[r.aggressive ? "Aggressive runner" : "", r.vsSlow ? "Struggles vs slow pitching" : ""].filter(Boolean).join(" · ")}</div>` : null}
-      ${r.notes ? html`<div className="small" style=${{ marginTop: 6, lineHeight: 1.45 }}>${r.notes}</div>` : null}
+      ${notes && notes[pid] ? html`<div className="small" style=${{ marginTop: 6, lineHeight: 1.45 }}><span className="dim">🔒 </span>${notes[pid]}</div>` : null}
       <button className="chip sm" style=${{ marginTop: 8 }} onClick=${() => setSheet("ratings")}>Edit ratings</button>
 
       ${seasons.map((se) => {

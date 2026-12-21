@@ -67,3 +67,17 @@ insert into public.editors (email) values
   ('you@example.com'),
   ('headcoach@example.com')
 on conflict do nothing;
+
+-- Private notes: one row per signed-in coach; only that coach can read or write it.
+create table if not exists public.private_notes (
+  owner text primary key default (auth.jwt() ->> 'email'),
+  data jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+alter table public.private_notes enable row level security;
+revoke all on public.private_notes from anon;
+grant select, insert, update, delete on public.private_notes to authenticated;
+create policy "owner reads own notes" on public.private_notes for select to authenticated using (owner = (auth.jwt() ->> 'email'));
+create policy "owner adds own notes" on public.private_notes for insert to authenticated with check (owner = (auth.jwt() ->> 'email'));
+create policy "owner changes own notes" on public.private_notes for update to authenticated using (owner = (auth.jwt() ->> 'email')) with check (owner = (auth.jwt() ->> 'email'));
+create policy "owner removes own notes" on public.private_notes for delete to authenticated using (owner = (auth.jwt() ->> 'email'));
