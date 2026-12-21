@@ -387,7 +387,7 @@
      the search afterwards. */
   function bookOrder(H) {
     const n = H.length;
-    const rank = H.map((h, i) => i).sort((a, b) => H[b].value - H[a].value);
+    const rank = H.map((h, i) => i).sort((a, b) => H[b].rankValue - H[a].rankValue);
     const top = rank.slice(0, Math.min(3, n));
     const obpOf = (i) => H[i].obp, powOf = (i) => H[i].pow;
     const lead = [...top].sort((a, b) => obpOf(b) - obpOf(a))[0];
@@ -452,16 +452,38 @@
     const pooled = pooledCounts(seasons);
     const base = teamBase(pooled);
     // stats only: every kid starts at the team average and his own numbers take over as he piles up plate appearances
-    const H = players.map((pl) => {
-      const st = combineSeasons(seasons, pl.id);
+    // playing time: compare each kid's plate appearances with the team's typical (median) number
+    const rawPA = players.map((pl) => { const r = combineSeasons(seasons.map((x) => ({ ...x, weight: 1 })), pl.id); return r ? r.pa : 0; });
+    const sortedPA = rawPA.filter((x) => x > 0).sort((a, b) => a - b);
+    const typicalPA = sortedPA.length ? sortedPA[Math.floor(sortedPA.length / 2)] : 0;
+    const H = players.map((pl, k) => {
+      let st = combineSeasons(seasons, pl.id);
+      // a kid who played far fewer games gets his numbers discounted further (fewer games, less practice):
+      // his counts are scaled by his share of the typical sample before they're blended with the team average
+      const share = typicalPA ? Math.min(1, rawPA[k] / typicalPA) : 1;
+      if (st && share < 1) { const t = {}; Object.keys(st).forEach((key) => { t[key] = typeof st[key] === "number" ? st[key] * share : st[key]; }); st = t; }
       const p = blendStats(profileFromRatings({}, {}, base, {}), st);
       const raw = combineSeasons(seasons.map((x) => ({ ...x, weight: 1 })), pl.id);   // real counts, for display
       const run = runner({}, st, pooled, {});
       return { id: pl.id, name: pl.name, r: {}, st, raw, p, run, value: wobaLike(p) + 0.03 * ((run.goMult || 1) - 1),
         obp: p.bb + p.roe + p.s1 + p.s2 + p.s3 + p.hr, pow: p.s2 + 2 * p.s3 + 3 * p.hr };
     });
+    // confidence: a kid with far fewer plate appearances than his teammates is ranked closer to average,
+    // so a hot week in a few games doesn't make him a top-third bat (playing time / attendance matters)
+    const paOf = (h) => (h.raw ? h.raw.pa : 0);
+    const pas = H.map(paOf).filter((x) => x > 0).sort((a, b) => a - b);
+    const medPA = pas.length ? pas[Math.floor(pas.length / 2)] : 0;
+    const teamVal = H.reduce((t, h) => t + h.value, 0) / n;
+    H.forEach((h) => {
+      h.conf = medPA ? Math.min(1, paOf(h) / medPA) : 1;
+      h.rankValue = teamVal + (h.value - teamVal) * h.conf * h.conf;   // squared: half the sample, a quarter of the credit
+    });
+    // unproven: under 60% of the typical sample (missed games) → ranked in the lower middle of the team until he has played enough
+    const proven = H.filter((h) => h.conf >= 0.6).map((h) => h.rankValue).sort((a, b) => a - b);
+    const mid = proven.length ? proven[Math.floor(proven.length * 0.35)] : teamVal;   // lower-middle of the proven hitters
+    H.forEach((h) => { if (h.raw && h.raw.pa >= 8 && h.conf < 0.6) { h.unproven = true; h.rankValue = Math.min(h.rankValue, mid - 1e-6); } });
     const Cc = compile(H.map((h) => ({ p: h.p, run: h.run })));
-    Cc.forEach((c, i) => (c.value = H[i].value));
+    Cc.forEach((c, i) => (c.value = H[i].rankValue));   // the search fills slots by confidence-weighted value
     const idx = Object.fromEntries(players.map((p, i) => [p.id, i]));
 
     const pins = {};
@@ -471,7 +493,7 @@
     if (bottomBan.size > n - 3) bottomBan.clear();
 
     // tiers by projected value: top third, bottom quarter
-    const ranked = H.map((h, i) => i).sort((a, b) => H[b].value - H[a].value);
+    const ranked = H.map((h, i) => i).sort((a, b) => H[b].rankValue - H[a].rankValue);
     const kA = Math.max(2, Math.round(n / 3)), kC = Math.max(1, Math.floor(n / 4));
     const bal = { A: new Set(ranked.slice(0, kA)), C: new Set(ranked.slice(n - kC)), gap: Math.ceil((n - kA) / kA) };
     const style = settings.style === "max" ? "max" : "balanced";
@@ -508,6 +530,8 @@
       if (style === "balanced" && tierOf(i) === "A" && slot >= Math.ceil(n / 3)) why.push("anchors a later stretch of the order");
       if (bottomBan.has(i) && slot < n - 3) why.push("due a turn out of the bottom three");
       if (!h.raw || h.raw.pa < 8) why.push("little or no stats yet, counted as team average");
+      else if (h.unproven) why.push(`played less: ${Math.round(h.raw.pa)} PA vs ${medPA} typical, so ranked in the lower middle until he has played more`);
+      else if (h.conf < 0.75) why.push(`smaller sample (${Math.round(h.raw.pa)} PA vs ${medPA} typical), ranked closer to average`);
       return { id: h.id, name: h.name, slot, reach: rr, xbh: xx, tier: tierOf(i), why };
     });
     return { order: toRows(best), otherOrder: toRows(other), style, runs, due: [...due], games: finalGames, usedStats: H.filter((h) => h.st).length, tiers: { A: kA, C: kC, gap: bal.gap } };

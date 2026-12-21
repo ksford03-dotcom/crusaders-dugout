@@ -130,20 +130,21 @@
     const list = H.list.filter((x) => x.pa >= 5).sort((a, b) => (M[4] ? M[2](b) - M[2](a) : M[2](a) - M[2](b)));
     const vals = list.map(M[2]), mx = Math.max(...vals, 0.0001), avg = A.mean(vals);
     const base = met === "rv" ? Math.min(60, ...vals) - 5 : 0;
+    const pas = H.list.map((x) => x.pa).sort((a, b) => a - b), medPA = pas.length ? pas[Math.floor(pas.length / 2)] : 0;
     const w = (v) => Math.max(2, ((v - base) / (mx - base)) * 100);
     return html`<div>
       <${Seg} value=${met} options=${HMET.map((m) => [m[0], m[1]])} onChange=${(v) => { setMet(v); setOpen(null); }} />
       <div className="ins-bars">
         ${list.map((x) => html`<div key=${x.id}>
           <button className=${"ins-bar" + (open === x.id ? " on" : "")} onClick=${() => setOpen(open === x.id ? null : x.id)}>
-            <span className="nm">${nameOf(x.id)}</span>
+            <span className="nm">${nameOf(x.id)}${x.pa < medPA * 0.6 ? html`<small className="ins-small"> ${x.g} G</small>` : null}</span>
             <span className="track"><i style=${{ width: w(M[2](x)) + "%", background: US }}></i><em style=${{ left: w(avg) + "%" }}></em></span>
             <b>${M[3](M[2](x))}</b>
           </button>
           ${open === x.id ? html`<${HitterCard} x=${x} nameOf=${nameOf} H=${H} seasonsShown=${seasonsShown} d=${D[x.id]} onReport=${onReport} />` : null}
         </div>`)}
       </div>
-      <div className="dim small" style=${{ marginTop: 6 }}>White tick = team average. ${met === "rv" ? "Run value+ scores every walk, hit, extra base and steal by how many runs it's worth; 100 is team average. Kids with few plate appearances are pulled toward 100 until they've earned it." : ""} Tap a kid for his full card.</div>
+      <div className="dim small" style=${{ marginTop: 6 }}>White tick = team average. ${met === "rv" ? "Run value+ scores every walk, hit, extra base and steal by how many runs it's worth; 100 is team average. Kids with few plate appearances are pulled toward 100 until they've earned it." : ""}${list.some((x) => x.pa < medPA * 0.6) ? " Orange game count = played much less than the rest (small sample; ranked in the lower middle for lineups)." : ""} Tap a kid for his full card.</div>
     </div>`;
   }
   function HitterCard({ x, nameOf, H, seasonsShown, d, onReport }) {

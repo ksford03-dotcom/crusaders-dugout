@@ -143,7 +143,8 @@
 
   // lineup check: where a kid has batted vs where his production ranks
   function lineupCheck(hit) {
-    const regs = hit.list.filter((x) => x.pa >= 10 && x.rk);
+    const pas = hit.list.map((x) => x.pa).sort((a, b) => a - b), med = pas.length ? pas[Math.floor(pas.length / 2)] : 0;
+    const regs = hit.list.filter((x) => x.pa >= 10 && x.pa >= med * 0.6 && x.rk);   // skip kids with too few trips to judge
     return regs.map((x) => ({ id: x.id, slot: x.slot, slotRank: x.rk.slot, prodRank: x.rk.rv, gap: x.rk.slot - x.rk.rv, rv: x.rv }))
       .filter((x) => Math.abs(x.gap) >= 3).sort((a, b) => Math.abs(b.gap) - Math.abs(a.gap));
   }
