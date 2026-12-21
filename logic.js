@@ -58,6 +58,7 @@
       gcUid: o.gcUid || null,         // ties the game to its calendar entry
       runLimit: o.runLimit === undefined ? 7 : o.runLimit,   // runs per inning; null = no limit (tournaments)
       slowPitcher: !!o.slowPitcher,   // facing a slow pitcher: dings hitters flagged for it
+      kind: o.kind || null,           // "league" | "tournament"; null = go by the run limit
     };
   }
 
@@ -602,6 +603,82 @@
     return { date: g.date, opp: g.opponent, home: g.home == null ? null : !!g.home, us: g.us, them: g.them, starter };
   }
 
+
+  /* ---------- seasons, game types, and all-seasons stat totals ---------- */
+  // Aug–Dec = Fall, Jan–Jul = Spring
+  function seasonOf(dateISO) {
+    const y = Number(String(dateISO || "").slice(0, 4)), m = Number(String(dateISO || "").slice(5, 7));
+    if (!y || !m) return "";
+    return `${m >= 8 ? "Fall" : "Spring"} ${y}`;
+  }
+  const seasonSortKey = (label) => { const m = String(label).match(/(spring|summer|fall|winter)\s+(\d{4})/i); if (!m) return label; return m[2] + ({ winter: 0, spring: 1, summer: 2, fall: 3 })[m[1].toLowerCase()]; };
+  function kindOf(g) { return g.kind || (g.runLimit === null ? "tournament" : "league"); }
+
+  // every game we know a result for: this app's final games plus imported seasons' results
+  function allResults(games, stats) {
+    const out = [];
+    (games || []).forEach((g) => {
+      if (g.status !== "final" || g.us == null || g.them == null) return;
+      out.push({ ...gameForInsights(g), season: seasonOf(g.date), kind: kindOf(g), src: "app", ref: g.id });
+    });
+    ((stats && stats.seasons) || []).forEach((se) => (se.games || []).forEach((g, i) => {
+      out.push({ ...g, season: se.label || seasonOf(g.date), kind: g.kind || "league", src: "hist", ref: se.id, idx: i });
+    }));
+    return out.sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  }
+  function seasonLabels(games, stats) {
+    const set = new Set();
+    allResults(games, stats).forEach((g) => g.season && set.add(g.season));
+    (games || []).forEach((g) => { const s = seasonOf(g.date); if (s) set.add(s); });
+    ((stats && stats.seasons) || []).forEach((se) => se.label && set.add(se.label));
+    return [...set].sort((a, b) => String(seasonSortKey(a)).localeCompare(String(seasonSortKey(b))));
+  }
+
+  const n0 = (v) => { const x = parseFloat(String(v == null ? "" : v).replace(/[^0-9.\-]/g, "")); return isFinite(x) ? x : 0; };
+  const f3 = (x) => (isFinite(x) ? (x >= 1 ? x.toFixed(3) : x.toFixed(3).replace(/^0/, "")) : "-");
+  const f2 = (x) => (isFinite(x) ? x.toFixed(2) : "-");
+  const BAT_SUM = ["GP","PA","AB","H","1B","2B","3B","HR","R","RBI","BB","HBP","SO","K-L","SB","CS","PIK","QAB","LOB","2OUTRBI","XBH","TB","SAC","ROE"];
+  // add up hitting lines from several seasons; rates are recomputed from the totals
+  function sumBatting(rows) {
+    rows = rows.filter(Boolean);
+    if (!rows.length) return null;
+    if (rows.length === 1) return rows[0];
+    const t = {};
+    BAT_SUM.forEach((k) => { t[k] = rows.reduce((a, r) => a + n0(r[k]), 0); });
+    const pa = t.PA, ab = t.AB;
+    const wavg = (k) => { const w = rows.reduce((a, r) => a + n0(r.PA), 0); return w ? rows.reduce((a, r) => a + n0(r[k]) * n0(r.PA), 0) / w : NaN; };
+    const out = {};
+    BAT_SUM.forEach((k) => { out[k] = String(t[k]); });
+    const obp = (t.H + t.BB + t.HBP) / (ab + t.BB + t.HBP), slg = t.TB / ab;
+    Object.assign(out, {
+      AVG: f3(t.H / ab), OBP: f3(obp), SLG: f3(slg), OPS: f3(obp + slg),
+      "QAB%": f2(t.QAB / pa * 100), "C%": f2((ab - t.SO) / ab * 100), "BB/K": f3(t.BB / t.SO),
+      "PS/PA": f3(wavg("PS/PA")), "2S+3%": f2(wavg("2S+3%")), "6+%": f2(wavg("6+%")),
+    });
+    return out;
+  }
+  const ipToOuts = (ip) => { const [w, f] = String(ip || "0").split("."); return n0(w) * 3 + n0(f); };
+  const outsToIp = (o) => `${Math.floor(o / 3)}.${o % 3}`;
+  const PIT_SUM = ["GP","GS","BF","#P","W","L","SV","H","R","ER","BB","SO","K-L","HBP","WP","BK","0BBINN","123INN","<13","LOO","1ST2OUT","SB","CS","PIK","LOB"];
+  function sumPitching(rows) {
+    rows = rows.filter(Boolean);
+    if (!rows.length) return null;
+    if (rows.length === 1) return rows[0];
+    const t = {};
+    PIT_SUM.forEach((k) => { t[k] = rows.reduce((a, r) => a + n0(r[k]), 0); });
+    const outs = rows.reduce((a, r) => a + ipToOuts(r.IP), 0), ip = outs / 3;
+    const wavg = (k, w) => { const W = rows.reduce((a, r) => a + n0(r[w]), 0); return W ? rows.reduce((a, r) => a + n0(r[k]) * n0(r[w]), 0) / W : NaN; };
+    const out = {};
+    PIT_SUM.forEach((k) => { out[k] = String(t[k]); });
+    Object.assign(out, {
+      IP: outsToIp(outs), ERA: f2(t.ER * 6 / ip), WHIP: f3(ip ? (t.H + t.BB) / ip : NaN),
+      BAA: f3(t.H / (t.BF - t.BB - t.HBP)), "S%": f2(wavg("S%", "#P")), "FPS%": f2(wavg("FPS%", "BF")),
+      "BB/INN": f3(t.BB / ip), "P/IP": (t["#P"] / ip).toFixed(1), "P/BF": f3(t["#P"] / t.BF),
+      "K/BF": f3(t.SO / t.BF), "K/BB": f3(t.SO / t.BB),
+    });
+    return out;
+  }
+
   /* pair export rows with roster players: first name (either way round, so
      ALEX matches Alexander), jersey number breaks ties */
   function matchStatsToRoster(roster, rows) {
@@ -637,7 +714,7 @@
     enforceUnique, enforceUniqueGame, setPosIn, copyInning, copyForward, addInningCopy, dropInning,
     fillInning, autoRotate, addInning, candidates, nextUp, coverSpot, setOutIn, bringInTo,
     inningAudit, gameStatus, seasonBenchSeed, resultOf, record, moveInList, lineupText, orderedRoster,
-    parseICS, classifyEvent, planImport, fmtTime, parseCSV, parseGcStats, matchStatsToRoster, SHOW_COLS, PITCH_COLS, insights, gameForInsights,
+    parseICS, classifyEvent, planImport, fmtTime, parseCSV, parseGcStats, matchStatsToRoster, SHOW_COLS, PITCH_COLS, insights, gameForInsights, seasonOf, kindOf, allResults, seasonLabels, sumBatting, sumPitching,
   };
   root.CRU = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
