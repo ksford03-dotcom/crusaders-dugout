@@ -439,7 +439,7 @@
   }
 
   function TabBar({ tab, setTab }) {
-    const tabs = [["game", "Dugout"], ["plan", "Plan"], ["bat", "Batting"], ["depth", "Depth"], ["sched", "Schedule"], ["season", "Season"]];
+    const tabs = [["game", "Dugout"], ["plan", "Plan"], ["bat", "Batting"], ["depth", "Depth"], ["sched", "Schedule"], ["season", "Stats"]];
     return html`<nav className="tabs">${tabs.map(([k, l]) => html`<button key=${k} className=${"tab" + (tab === k ? " on" : "")} onClick=${() => setTab(k)}>${l}</button>`)}</nav>`;
   }
 
@@ -1157,9 +1157,41 @@
     ["PA", "PA"], ["AVG", "AVG"], ["OBP", "OBP"], ["OPS", "OPS"], ["R", "R"], ["RBI", "RBI"],
     ["SB", "SB"], ["BB", "BB"], ["SO", "SO"], ["XBH", "XBH"], ["QAB%", "QAB%"], ["C%", "C%"],
   ];
+  // what each stat means (hitting / pitching kept apart where the same letters mean different things)
+  const HELP_BAT = {
+    GP: "Games played", PA: "Plate appearances: every trip to the plate", AB: "At-bats: plate appearances minus walks, HBP and sacrifices",
+    H: "Hits", "1B": "Singles", "2B": "Doubles", "3B": "Triples", HR: "Home runs", R: "Runs scored", RBI: "Runs batted in",
+    BB: "Walks", HBP: "Hit by pitch", SO: "Strikeouts", "K-L": "Strikeouts looking (didn't swing at strike three)",
+    SB: "Stolen bases", CS: "Caught stealing", PIK: "Picked off", AVG: "Batting average: hits ÷ at-bats",
+    OBP: "On-base %: how often he reaches by hit, walk or HBP", SLG: "Slugging: total bases ÷ at-bats (rewards extra-base hits)",
+    OPS: "OBP + SLG: one number for getting on and hitting for power", XBH: "Extra-base hits (2B + 3B + HR)", TB: "Total bases (1 per single, 2 per double…)",
+    QAB: "Quality at-bats: 3+ pitches after 2 strikes, 6+ pitches, an extra-base hit, a hard-hit ball, a walk/HBP, or a sacrifice",
+    "QAB%": "Share of plate appearances that were quality at-bats", "C%": "Contact %: at-bats without a strikeout",
+    "BB/K": "Walks per strikeout (plate discipline)", "PS/PA": "Pitches seen per plate appearance", "2S+3%": "Share of PAs where he saw 3+ pitches after getting to 2 strikes",
+    "6+%": "Share of PAs lasting 6+ pitches", "BA/RISP": "Batting average with runners on 2nd or 3rd", LOB: "Runners he left on base",
+    "2OUTRBI": "RBIs with 2 outs", SAC: "Sacrifices", ROE: "Reached on error",
+  };
+  const HELP_PIT = {
+    GP: "Games pitched", GS: "Games started", IP: "Innings pitched (.1 = one out, .2 = two outs)", BF: "Batters faced", "#P": "Total pitches",
+    W: "Wins", L: "Losses", SV: "Saves", H: "Hits allowed", R: "Runs allowed", ER: "Earned runs (not caused by errors)",
+    BB: "Walks issued", SO: "Strikeouts", K: "Strikeouts", "K-L": "Strikeouts looking", HBP: "Batters hit", WP: "Wild pitches", BK: "Balks",
+    ERA: "Earned runs per 6 innings", WHIP: "Walks + hits per inning", BAA: "Opponents' batting average",
+    "S%": "Strike %: share of pitches that were strikes", "FPS%": "First-pitch strike %", "BB/INN": "Walks per inning",
+    "0BBINN": "Innings with no walks", "123INN": "1-2-3 innings", "<13": "Innings finished in under 13 pitches",
+    "P/IP": "Pitches per inning", "P/BF": "Pitches per batter", "K/BF": "Strikeouts per batter faced", "K/BB": "Strikeouts per walk",
+    LOO: "Leadoff hitter retired", "1ST2OUT": "Innings where 2 of the first 3 batters made outs", SB: "Steals allowed",
+    CS: "Runners caught stealing", PIK: "Pickoffs", LOB: "Runners left on base", FIP: "Fielding-independent ERA: from K, BB, HBP and HR only",
+  };
+  function Legend({ pitching, onClose }) {
+    const h = pitching ? HELP_PIT : HELP_BAT;
+    return html`<${Sheet} title=${pitching ? "Pitching stats legend" : "Hitting stats legend"} onClose=${onClose} tall>
+      <div className="kv legend">${Object.keys(h).filter((k) => k !== "K" || !h.SO).map((k) => html`<${React.Fragment} key=${k}><b>${k}</b><span>${h[k]}</span><//>`)}</div>
+    <//>`;
+  }
+
   const PITCH_TBL = [
     ["IP", "IP"], ["ERA", "ERA"], ["WHIP", "WHIP"], ["SO", "K"], ["BB", "BB"], ["S%", "Strike%"],
-    ["FPS%", "1st-pitch K%"], ["BB/INN", "BB/inn"], ["BAA", "BAA"], ["P/IP", "P/inn"], ["#P", "Pitches"], ["GP", "G"],
+    ["FPS%", "FPS%"], ["BB/INN", "BB/inn"], ["BAA", "BAA"], ["P/IP", "P/inn"], ["#P", "Pitches"], ["GP", "G"],
   ];
   const LOW_GOOD = { ERA: 1, WHIP: 1, BB: 1, "BB/INN": 1, BAA: 1, "P/IP": 1 };
   const statNum = (v) => { const n = parseFloat(String(v == null ? "" : v).replace(/[^0-9.\-]/g, "")); return isFinite(n) ? n : null; };
@@ -1169,6 +1201,7 @@
     const seasons = season === "all" ? all : all.filter((x) => x.label === season);
     const [sort, setSort] = useState({ col: "OBP", dir: -1 });
     const [mode, setMode] = useState("bat");
+    const [legend, setLegend] = useState(false);
     if (!seasons.length) {
       return html`<div className="sec-t">Player stats</div><div className="dim small">${all.length ? `No GameChanger stats imported for ${season}.` : "No stats yet. Import a GameChanger export from Setup → GameChanger stats."}</div>`;
     }
@@ -1197,7 +1230,9 @@
       <div className="row" style=${{ gap: 4, marginBottom: 6 }}>
         <button className=${"chip sm" + (!pitching ? " on" : "")} onClick=${() => switchMode("bat")}>Hitting</button>
         <button className=${"chip sm" + (pitching ? " on" : "")} onClick=${() => switchMode("pitch")}>Pitching</button>
+        <button className="chip sm" style=${{ marginLeft: "auto" }} onClick=${() => setLegend(true)}>Legend</button>
       </div>
+      ${legend ? html`<${Legend} pitching=${pitching} onClose=${() => setLegend(false)} />` : null}
       ${pitching && !rows.length ? html`<div className="dim small">No pitching stats for ${se.label} yet. Re-import the GameChanger export to add them.</div>` : html`
       <div className="stwrap">
         <table className="stbl">
@@ -1213,6 +1248,7 @@
           </tbody>
         </table>
       </div>`}
+      ${(pitching ? HELP_PIT : HELP_BAT)[sort.col] ? html`<div className="stathelp"><b>${(COLS.find((c) => c[0] === sort.col) || [sort.col, sort.col])[1]}</b> ${(pitching ? HELP_PIT : HELP_BAT)[sort.col]}</div>` : null}
       <div className="dim small" style=${{ marginTop: 4 }}>Tap a column to sort, a player for everything on him. Scroll sideways for more.${!pitching && !se.roeTracked ? " Errors weren't scored this season, so reaching on an error counts as a hit." : ""}${pitching ? " Only kids who pitched are listed." : ""}${combined ? " All-seasons totals are added up from each season; tournament vs league can't be split because GameChanger exports season totals." : ""}</div>`;
   }
 
