@@ -511,6 +511,8 @@
     "AVG", "OBP", "SLG", "OPS", "QAB", "QAB%", "C%", "BB/K", "PS/PA", "2S+3%", "6+%", "BA/RISP", "LOB", "2OUTRBI", "XBH", "TB", "SAC", "ROE"];
 
   /* → {players: [{number, first, last, counts, show}], roeTracked, team} or {error} */
+  const PITCH_COLS = ["GP","GS","IP","BF","#P","W","L","SV","H","R","ER","BB","SO","K-L","HBP","WP","BK","ERA","WHIP","BAA",
+    "S%","FPS%","BB/INN","0BBINN","123INN","<13","P/IP","P/BF","K/BF","K/BB","LOO","1ST2OUT","SB","CS","PIK","LOB","FIP"];
   function parseGcStats(text) {
     const rows = parseCSV(text);
     const hi = rows.findIndex((r) => r.includes("PA") && r.includes("AB") && r.includes("First"));
@@ -521,6 +523,13 @@
     const end = pitch > 0 ? pitch : hdr.length;
     const col = {};
     hdr.slice(0, end).forEach((h, i) => { if (h && col[h] == null) col[h] = i; });
+    // pitching block: from the "Pitching" label to the next section label
+    const pcol = {};
+    if (pitch > 0) {
+      let pend = sec.findIndex((x, i) => i > pitch && x && x.trim());
+      if (pend < 0) pend = hdr.length;
+      for (let i = pitch; i < pend; i++) if (hdr[i] && pcol[hdr[i]] == null) pcol[hdr[i]] = i;
+    }
     const need = ["PA", "BB", "SO", "1B", "2B", "3B", "HR"];
     const miss = need.filter((h) => col[h] == null);
     if (miss.length) return { error: `The export is missing ${miss.join(", ")}. Export the season batting stats.` };
@@ -541,7 +550,13 @@
       teamRoe += counts.roe + n(r, "FC");
       const show = {};
       SHOW_COLS.forEach((h) => { if (col[h] != null && r[col[h]] !== "") show[h] = r[col[h]]; });
-      if (counts.pa > 0) players.push({ number: num0, first, last, counts, show });
+      let pitching = null;
+      const ip = String(r[pcol.IP] == null ? "" : r[pcol.IP]).trim();
+      if (pcol.IP != null && ip && parseFloat(ip) > 0 || (pcol.BF != null && parseFloat(r[pcol.BF]) > 0)) {
+        pitching = {};
+        PITCH_COLS.forEach((h) => { if (pcol[h] != null && r[pcol[h]] !== "") pitching[h] = r[pcol[h]]; });
+      }
+      if (counts.pa > 0 || pitching) players.push({ number: num0, first, last, counts, show, pitching });
     }
     if (!players.length) return { error: "No players with plate appearances in that file." };
     return { players, roeTracked: teamRoe > 0 };
@@ -582,7 +597,7 @@
     enforceUnique, enforceUniqueGame, setPosIn, copyInning, copyForward, addInningCopy, dropInning,
     fillInning, autoRotate, addInning, candidates, nextUp, coverSpot, setOutIn, bringInTo,
     inningAudit, gameStatus, seasonBenchSeed, resultOf, record, moveInList, lineupText, orderedRoster,
-    parseICS, classifyEvent, planImport, fmtTime, parseCSV, parseGcStats, matchStatsToRoster, SHOW_COLS,
+    parseICS, classifyEvent, planImport, fmtTime, parseCSV, parseGcStats, matchStatsToRoster, SHOW_COLS, PITCH_COLS,
   };
   root.CRU = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
