@@ -1,11 +1,12 @@
 /* Keeps the app opening at a field with no signal. Always tries the network
    first, so updates show up as soon as you're online; falls back to the last
    copy it saw. Never touches the database requests. */
-const CACHE = "cru-shell-v14";
-const SHELL = ["./", "index.html", "app.js", "logic.js", "lineup.js", "logo.js", "config.js", "manifest.webmanifest", "icon-192.png", "apple-touch-icon.png"];
+const CACHE = "cru-shell-v15";
+const SHELL = ["./", "index.html", "app.js?v=15", "logic.js?v=15", "lineup.js?v=15", "logo.js?v=15", "config.js?v=15", "manifest.webmanifest", "icon-192.png", "apple-touch-icon.png"];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // cache: "reload" skips the browser's own HTTP cache (GitHub Pages lets it keep files 10 minutes)
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting()));
 });
 self.addEventListener("activate", (e) => {
   e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
@@ -16,7 +17,7 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(req.url);
   if (url.hostname.endsWith("supabase.co")) return;          // live data: never cached here
   e.respondWith(
-    fetch(req)
+    fetch(url.origin === location.origin ? new Request(req, { cache: "no-cache" }) : req)
       .then((res) => {
         if (res && (res.ok || res.type === "opaque")) {
           const copy = res.clone();

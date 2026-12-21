@@ -233,13 +233,19 @@ select{font:inherit;color:var(--chalk);background:rgba(255,255,255,.08);border:1
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/htm@3.1.1/dist/htm.umd.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.50.0/dist/umd/supabase.js"></script>
-<script src="config.js"></script>
-<script src="logo.js"></script>
-<script src="logic.js"></script>
-<script src="lineup.js"></script>
-<script src="app.js"></script>
+<script src="config.js?v=15"></script>
+<script src="logo.js?v=15"></script>
+<script src="logic.js?v=15"></script>
+<script src="lineup.js?v=15"></script>
+<script src="app.js?v=15"></script>
 <script>
-if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+window.CRU_VERSION = "15";
+if ("serviceWorker" in navigator) {
+  // when a new version's helper takes over, reload once so the new screens show right away
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (!reloaded) { reloaded = true; location.reload(); } });
+  addEventListener("load", () => navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((r) => r.update()).catch(() => {}));
+}
 </script>
 </body>
 </html>
