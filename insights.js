@@ -274,6 +274,11 @@
   const loadH2C = () => window.html2canvas ? Promise.resolve(window.html2canvas) : (h2cLoading = h2cLoading || new Promise((res, rej) => {
     const sc = document.createElement("script"); sc.src = H2C; sc.onload = () => res(window.html2canvas); sc.onerror = () => { h2cLoading = null; rej(new Error("Couldn't load the image maker. Check your connection.")); }; document.head.appendChild(sc);
   }));
+  const JSPDF = "https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js";
+  let pdfLoading = null;
+  const loadPDF = () => (window.jspdf ? Promise.resolve(window.jspdf) : (pdfLoading = pdfLoading || new Promise((res, rej) => {
+    const sc = document.createElement("script"); sc.src = JSPDF; sc.onload = () => res(window.jspdf); sc.onerror = () => { pdfLoading = null; rej(new Error("Couldn't load the PDF maker. Check your connection.")); }; document.head.appendChild(sc);
+  })));
   const WORD_CLASS = { Strength: "rc-good", Solid: "rc-mid", "Growth area": "rc-grow" };
   function Meters({ areas }) {
     return html`<div className="rc-meters">${areas.map((a) => html`<div key=${a.label} className="rc-meter">
@@ -291,23 +296,45 @@
     const num = advB && advB.Number ? advB.Number : (String((team.roster.find((p) => p.id === id) || {}).name || "").match(/(\d+)\s*$/) || [])[1];
     const m = d ? d.m : null;
     const card = React.useRef(null);
-    const share = async () => {
-      setBusy(true); setMsg("");
+    const [preview, setPreview] = useState(null);   // image shown in place when the phone can't share a file
+    // the phone's back button / swipe closes the report instead of leaving the app
+    React.useEffect(() => {
+      history.pushState({ cruReport: true }, "");
+      const onPop = () => onClose();
+      addEventListener("popstate", onPop);
+      return () => removeEventListener("popstate", onPop);
+    }, []); // eslint-disable-line
+    const close = () => { if (history.state && history.state.cruReport) history.back(); else onClose(); };
+    const fname = nameOf(id).replace(/[^A-Za-z0-9]+/g, "_") + "_report_card";
+    const make = async (kind) => {
+      setBusy(kind); setMsg(""); setPreview(null);
       try {
         const h2c = await loadH2C();
         const canvas = await h2c(card.current, { scale: 2, backgroundColor: "#ffffff", useCORS: true, logging: false });
-        const blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
-        const file = new File([blob], `${nameOf(id).replace(/[^A-Za-z0-9]+/g, "_")}_report_card.png`, { type: "image/png" });
+        let file;
+        if (kind === "pdf") {
+          const { jsPDF } = await loadPDF();
+          const w = 612, h = Math.round((canvas.height / canvas.width) * w);   // letter width, height to fit the card
+          const doc = new jsPDF({ unit: "pt", format: [w, Math.max(h, 400)] });
+          doc.addImage(canvas.toDataURL("image/jpeg", 0.92), "JPEG", 0, 0, w, h);
+          file = new File([doc.output("blob")], fname + ".pdf", { type: "application/pdf" });
+        } else {
+          const blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
+          file = new File([blob], fname + ".png", { type: "image/png" });
+        }
         if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: `${nameOf(id)} report card` });
-        else { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = file.name; a.click(); setMsg("Saved as an image."); }
-      } catch (e) { if (e && e.name !== "AbortError") setMsg(e.message || "Couldn't make the image."); }
+        else if (kind === "img") setPreview(canvas.toDataURL("image/png"));
+        else { setPreview(canvas.toDataURL("image/png")); setMsg("This phone can't share a PDF from here, so here's the image instead."); }
+      } catch (e) { if (e && e.name !== "AbortError") setMsg(e.message || "Couldn't make the file."); }
       setBusy(false);
     };
-    return html`<${Sheet} title="Report card" onClose=${onClose} tall>
+    return html`<${Sheet} title="Report card" onClose=${close} tall>
         <div className="row rc-actions" style=${{ gap: 6, marginBottom: 8, flexWrap: "wrap" }}>
-          <button className="chip sm on" onClick=${share} disabled=${busy}>${busy ? "Making image…" : "Share image"}</button>
-          <button className="chip sm" onClick=${() => window.print()}>Print / PDF</button>
+          <button className="chip sm" onClick=${close}>← Back</button>
+          <button className="chip sm on" onClick=${() => make("img")} disabled=${!!busy}>${busy === "img" ? "Making image…" : "Share image"}</button>
+          <button className="chip sm on" onClick=${() => make("pdf")} disabled=${!!busy}>${busy === "pdf" ? "Making PDF…" : "Share PDF"}</button>
         </div>
+        ${preview ? html`<div className="rc-preview"><div className="small" style=${{ marginBottom: 6 }}>Press and hold the image to save or share it.</div><img src=${preview} alt="Report card" /><button className="chip sm" onClick=${() => setPreview(null)}>Close image</button></div>` : null}
         ${msg ? html`<div className="small" style=${{ marginBottom: 6 }}>${msg}</div>` : null}
         <textarea className="notes" rows="2" value=${note} onChange=${(e) => setNote(e.target.value)} placeholder="Optional coach's note to include (not saved)"></textarea>
         <div className="rc" ref=${card}>
@@ -338,6 +365,7 @@
           ${note.trim() ? html`<div className="rc-sec rc-note"><div className="rc-st">Coach's note</div><div>${note}</div></div>` : null}
           <div className="rc-foot">Measured against Crusaders teammates · built from GameChanger stats and box scores</div>
         </div>
+        <button className="chip rc-back" onClick=${close}>← Back to Insights</button>
     <//>`;
   }
   const P0w = (x) => (x == null || !isFinite(x) ? "–" : `${Math.round(x * 100)}%`);
@@ -389,7 +417,7 @@
         ${data.H.list.length ? html`<${Section} title="Lineup check" sub="Where kids have batted vs how they've produced"><${BiasChecks} H=${data.H} nameOf=${nameOf} ratings=${R} /><//>` : null}
         ${data.P.list.length ? html`<${Section} title="Pitching" sub="Tap a pitcher for his card; pick one to filter the chart"><${Pitching} P=${data.P} nameOf=${nameOf} seasonsShown=${seasonsShown} PD=${data.PD} onReport=${setReport} /><//>` : null}
         ${data.H.list.length ? html`<${Section} title="Player report cards" sub="Hitting and pitching in one page per kid: strengths, spring focus, and how. Share as an image or print."><${ReportPicker} ids=${team.roster.map((p) => p.id).filter((id) => data.D[id] || data.PD[id])} nameOf=${nameOf} onPick=${setReport} /><//>` : null}
-        ${report ? html`<${ReportCard} Sheet=${Sheet} id=${report} nameOf=${nameOf} team=${team} H=${data.H} D=${data.D} P=${data.P} PD=${data.PD} seasonsShown=${seasonsShown} scope=${seasonsShown.length ? seasonsShown.map((x) => x.label).join(" + ") : scope} games=${list} onClose=${() => setReport(null)} />` : null}
+        ${report ? html`<${ReportCard} key=${report} Sheet=${Sheet} id=${report} nameOf=${nameOf} team=${team} H=${data.H} D=${data.D} P=${data.P} PD=${data.PD} seasonsShown=${seasonsShown} scope=${seasonsShown.length ? seasonsShown.map((x) => x.label).join(" + ") : scope} games=${list} onClose=${() => setReport(null)} />` : null}
         ${Splits ? html`<section className="ins-sec ins-splits"><${Splits} ...${ctx} list=${list} scope=${scope} nameFmt=${nameOf} /></section>` : null}
         <details className="ins-how"><summary>How these numbers work</summary>
           <p><b>Expected record</b> uses the run-differential (Pythagorean) formula: teams that outscore opponents by this much usually win this share of games. A gap means close-game luck or close-game execution.</p>

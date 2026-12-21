@@ -117,6 +117,9 @@ input:focus,button:focus-visible{outline:2px solid var(--blue);outline-offset:1p
 .ins-rcgrid{display:flex;flex-wrap:wrap;gap:6px}
 /* report card: a light, printable page */
 .rc-actions{margin-bottom:8px}
+.rc-back{display:block;width:100%;margin:14px 0 6px;padding:12px;text-align:center;font-size:15px}
+.rc-preview{margin-bottom:10px;display:flex;flex-direction:column;gap:8px;align-items:flex-start}
+.rc-preview img{width:100%;border-radius:10px;-webkit-touch-callout:default}
 .rc{margin-top:10px;background:#fff;color:#111827;border-radius:14px;padding:18px 18px 14px;font-family:var(--font);box-shadow:0 4px 20px rgba(0,0,0,.35)}
 .rc-head{display:flex;align-items:center;gap:10px;background:#0b2a6f;color:#fff;margin:-18px -18px 14px;padding:12px 16px;border-radius:14px 14px 0 0}
 .rc-head img{width:44px;height:44px;object-fit:contain}
@@ -363,15 +366,15 @@ select{font:inherit;color:var(--chalk);background:rgba(255,255,255,.08);border:1
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/htm@3.1.1/dist/htm.umd.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.50.0/dist/umd/supabase.js"></script>
-<script src="config.js?v=18"></script>
-<script src="logo.js?v=18"></script>
-<script src="logic.js?v=18"></script>
-<script src="lineup.js?v=18"></script>
-<script src="analytics.js?v=18"></script>
-<script src="insights.js?v=18"></script>
-<script src="app.js?v=18"></script>
+<script src="config.js?v=19"></script>
+<script src="logo.js?v=19"></script>
+<script src="logic.js?v=19"></script>
+<script src="lineup.js?v=19"></script>
+<script src="analytics.js?v=19"></script>
+<script src="insights.js?v=19"></script>
+<script src="app.js?v=19"></script>
 <script>
-window.CRU_VERSION = "18";
+window.CRU_VERSION = "19";
 if ("serviceWorker" in navigator) {
   // when a new version's helper takes over, reload once so the new screens show right away
   let reloaded = false;
