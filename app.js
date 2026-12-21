@@ -412,6 +412,7 @@
         ${sheet === "ratings" && team && html`<${RatingsSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "stats" && team && html`<${StatsSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "box" && team && html`<${BoxScoreSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
+        ${sheet && sheet.game && team && html`<${GameStatsSheet} ...${ctx} game=${sheet.game} onClose=${() => setSheet(null)} />`}
         ${sheet && sheet.player && team && html`<${PlayerSheet} ...${ctx} pid=${sheet.player} onClose=${() => setSheet(null)} />`}
       </div>`;
   }
@@ -1094,6 +1095,44 @@
   }
 
   /* ============================================================ */
+  /*  One game's stats (from its box score)                        */
+  /* ============================================================ */
+  function GameStatsSheet({ team, game, onClose }) {
+    const g = game;
+    const nameOf = (id) => { if (String(id).startsWith("guest:")) return String(id).slice(6).replace(/\b\w+/g, (w) => w[0] + w.slice(1).toLowerCase()) + " (guest)"; const p = team.roster.find((x) => x.id === id); return p ? p.name : "?"; };
+    const box = g.box || {};
+    const bat = box.batting || [];
+    const res = g.us > g.them ? "W" : g.us < g.them ? "L" : "T";
+    const ls = box.linescore;
+    const tot = bat.reduce((t, b) => { ["ab", "r", "h", "rbi", "bb", "so", "d2", "d3", "hr", "sb", "hbp"].forEach((k) => { t[k] = (t[k] || 0) + (b[k] || 0); }); return t; }, {});
+    const xtra = (b) => [b.d2 ? `${b.d2 > 1 ? b.d2 : ""}2B` : "", b.d3 ? `${b.d3 > 1 ? b.d3 : ""}3B` : "", b.hr ? `${b.hr > 1 ? b.hr : ""}HR` : "", b.sb ? `${b.sb} SB` : "", b.hbp ? "HBP" : ""].filter(Boolean).join(", ");
+    return html`<${Sheet} title=${`${g.home === false ? "@" : "vs."} ${g.opp || g.opponent || ""}`} onClose=${onClose} tall>
+      <div className="row" style=${{ gap: 10, alignItems: "baseline", marginBottom: 6 }}>
+        <span style=${{ fontSize: 22, fontWeight: 800 }} className=${res === "W" ? "wtxt" : res === "L" ? "ltxt" : ""}>${res} ${g.us}-${g.them}</span>
+        <span className="dim small">${C.pretty(g.date)}${g.kind === "tournament" ? " · Tournament" : " · League"}</span>
+      </div>
+      ${ls ? html`<div className="stwrap" style=${{ marginBottom: 10 }}><table className="stbl ls">
+        <thead><tr><th className="stick"></th>${ls.home.inn.map((_, i) => html`<th key=${i}>${i + 1}</th>`)}<th>R</th><th>H</th><th>E</th></tr></thead>
+        <tbody>${[ls.away, ls.home].map((r, k) => html`<tr key=${k}><td className="stick">${r.abbr}</td>${r.inn.map((x, i) => html`<td key=${i}>${x}</td>`)}<td><b>${r.r}</b></td><td>${r.h}</td><td>${r.e}</td></tr>`)}</tbody>
+      </table></div>` : null}
+      ${bat.length ? html`<div className="sec-t">Hitting</div>
+      <div className="stwrap"><table className="stbl">
+        <thead><tr><th className="stick">Player</th><th>Pos</th><th>AB</th><th>R</th><th>H</th><th>RBI</th><th>BB</th><th>K</th><th style=${{ textAlign: "left" }}>Extra</th></tr></thead>
+        <tbody>
+          ${bat.map((b, i) => html`<tr key=${i}><td className="stick">${nameOf(b.id)}</td><td>${b.pos}</td><td>${b.ab}</td><td>${b.r}</td><td>${b.h}</td><td>${b.rbi}</td><td>${b.bb}</td><td>${b.so}</td><td style=${{ textAlign: "left" }} className="dim">${xtra(b)}</td></tr>`)}
+          <tr className="tot"><td className="stick">Totals</td><td></td><td>${tot.ab}</td><td>${tot.r}</td><td>${tot.h}</td><td>${tot.rbi}</td><td>${tot.bb}</td><td>${tot.so}</td><td style=${{ textAlign: "left" }} className="dim">${xtra(tot)}</td></tr>
+        </tbody>
+      </table></div>` : html`<div className="dim small">No hitting lines for this game. Import its box score to see them.</div>`}
+      ${(g.pitchers || []).length ? html`<div className="sec-t">Pitching</div>
+      <div className="stwrap"><table className="stbl">
+        <thead><tr><th className="stick">Pitcher</th><th>IP</th><th>H</th><th>R</th><th>ER</th><th>BB</th><th>K</th><th>Pitches</th></tr></thead>
+        <tbody>${g.pitchers.map((p, i) => html`<tr key=${i}><td className="stick">${nameOf(p.id)}${i === 0 ? html` <span className="dim small">S</span>` : null}</td><td>${p.ip}</td><td>${p.h == null ? "–" : p.h}</td><td>${p.r == null ? "–" : p.r}</td><td>${p.er == null ? "–" : p.er}</td><td>${p.bb == null ? "–" : p.bb}</td><td>${p.so == null ? "–" : p.so}</td><td>${p.pitches ? `${p.pitches}-${p.strikes}` : "–"}</td></tr>`)}</tbody>
+      </table></div>
+      <div className="dim small" style=${{ marginTop: 4 }}>S = starter. Pitches = total-strikes (62-37 means 62 pitches, 37 strikes).</div>` : null}
+    <//>`;
+  }
+
+  /* ============================================================ */
   /*  Box score import (GameChanger PDF → score + pitching lines)  */
   /* ============================================================ */
   const PDFJS = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/";
@@ -1150,8 +1189,13 @@
     };
 
     const save = () => {
-      const pitchers = d.rows.map((p) => ({ id: p.id, ip: p.ip, r: p.r, er: p.er, h: p.h, bb: p.bb, so: p.so }));
-      const res = { us: d.us, them: d.them, home: d.home, pitchers, starter: pitchers[0] ? pitchers[0].id : null };
+      const pitchers = d.rows.map((p) => ({ id: p.id, ip: p.ip, h: p.h, r: p.r, er: p.er, bb: p.bb, so: p.so, pitches: p.pitches || null, strikes: p.strikes || null }));
+      const batting = (d.batting || []).map((b) => {
+        const o = { id: C.matchPitcher(team.roster, show, b), pos: b.pos, ab: b.ab, r: b.r, h: b.h, rbi: b.rbi, bb: b.bb, so: b.so };
+        ["d2", "d3", "hr", "sb", "hbp"].forEach((k) => { if (b[k]) o[k] = b[k]; });
+        return o;
+      });
+      const res = { us: d.us, them: d.them, home: d.home, pitchers, starter: pitchers[0] ? pitchers[0].id : null, box: { batting, linescore: d.linescore, weHome: d.weHome } };
       if (d.target.startsWith("app:")) {
         const id = d.target.slice(4);
         setGame(id, (x) => ({ ...x, ...res, status: "final", kind: d.kind, runLimit: d.kind === "tournament" ? null : (x.runLimit === null ? 7 : x.runLimit), opponent: x.opponent || d.opponent }));
@@ -1493,14 +1537,16 @@
             <label className="score"><small>Cru</small><input type="number" inputMode="numeric" min="0" max="99" value=${gm.us == null ? "" : gm.us} onChange=${(e) => setGame(gm.id, (x) => ({ ...x, us: num(e.target.value) }))} /></label>
             <label className="score"><small>Them</small><input type="number" inputMode="numeric" min="0" max="99" value=${gm.them == null ? "" : gm.them} onChange=${(e) => setGame(gm.id, (x) => ({ ...x, them: num(e.target.value) }))} /></label>
             <button className=${"chip sm " + (gm.status === "final" ? (res === "W" ? "green" : res === "L" ? "red" : "") : "")} onClick=${() => setGame(gm.id, (x) => ({ ...x, status: x.status === "final" ? "planned" : "final" }))}>${gm.status === "final" ? (res || "Final") : "Mark final"}</button>
+            ${gm.box || (gm.pitchers && gm.pitchers.length) ? html`<button className="chip sm" onClick=${() => ctx.setSheet({ game: { ...gm, opp: gm.opponent, kind: C.kindOf(gm) } })}>Stats</button>` : null}
           </div>`;
         })}
       </div>` : null}
       ${histShown.length ? html`<div className="sec-t">${season === "all" ? "Past games" : `${season} games`}</div>
       <div className="slist">
-        ${histShown.map((g, i) => html`<div key=${g.ref + g.idx} className="trow">
+        ${histShown.map((g, i) => html`<div key=${g.ref + g.idx} className="trow tap" onClick=${() => ctx.setSheet({ game: g })}>
           <span className="nm">${pretty(g.date)} ${g.home === false ? "@" : "vs."} ${g.opp}${g.kind === "tournament" ? html` <span className="dim small">· T</span>` : null}</span>
           <b className=${g.us > g.them ? "wtxt" : g.us < g.them ? "ltxt" : ""}>${g.us > g.them ? "W" : g.us < g.them ? "L" : "T"} ${g.us}-${g.them}</b>
+          <span className="dim">›</span>
         </div>`)}
       </div>` : null}
       <${Insights} ...${ctx} list=${list} scope=${(season === "all" ? "All seasons" : season) + (kind === "all" ? "" : kind === "league" ? " · League" : " · Tournament")} />

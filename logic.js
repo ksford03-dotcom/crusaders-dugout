@@ -654,6 +654,11 @@
     allResults(games, stats).forEach((g) => g.season && set.add(g.season));
     (games || []).forEach((g) => { const s = seasonOf(g.date); if (s) set.add(s); });
     ((stats && stats.seasons) || []).forEach((se) => se.label && set.add(se.label));
+    // always offer the season we're in and the next one, so a new season has a chip before its first game
+    const today = new Date().toISOString().slice(0, 10), cur = seasonOf(today);
+    set.add(cur);
+    const y = Number(today.slice(0, 4));
+    set.add(/^Fall/.test(cur) ? `Spring ${y + 1}` : `Fall ${y}`);
     return [...set].sort((a, b) => String(seasonSortKey(a)).localeCompare(String(seasonSortKey(b))));
   }
 
@@ -762,7 +767,86 @@
         if (m) sides[side].pitchers.push({ name: m[1].trim(), num: m[2], ip: m[3], h: +m[4], r: +m[5], er: +m[6], bb: +m[7], so: +m[8] });
       });
     }
-    return { ...title, date, sides };
+    // ---- batting ----
+    const bi = lines.findIndex((l) => /^BATTING\b/i.test(text(l.w)));
+    if (bi >= 0) {
+      const bl = lines.slice(bi + 1, bi + 5).find((l) => l.w.filter((w) => w.t === "AB").length >= 2);
+      if (bl) {
+        const so = bl.w.findIndex((w) => w.t === "SO");
+        const bsplit = so >= 0 && bl.w[so + 1] ? (bl.w[so].x1 + bl.w[so + 1].x0) / 2 : split;
+        const brow = /^(.*?)\s*#\s?(\d+)\s*(?:\(([^)]*)\))?\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$/;
+        const st = { left: 0, right: 0 };   // 0 rows, 1 extras
+        sides.left.batting = []; sides.right.batting = []; sides.left.extras = ""; sides.right.extras = "";
+        for (let i = lines.indexOf(bl) + 1; i < lines.length; i++) {
+          if (/^PITCHING\b/i.test(text(lines[i].w))) break;
+          ["left", "right"].forEach((side) => {
+            const t = text(lines[i].w.filter((w) => (side === "left" ? w.x0 < bsplit : w.x0 >= bsplit)));
+            if (!t) return;
+            if (st[side] === 0) {
+              if (/^Totals\b/i.test(t)) { st[side] = 1; return; }
+              const m = t.match(brow);
+              if (m) sides[side].batting.push({ name: m[1].trim(), num: m[2], pos: (m[3] || "").trim(), ab: +m[4], r: +m[5], h: +m[6], rbi: +m[7], bb: +m[8], so: +m[9] });
+            } else sides[side].extras += (sides[side].extras ? " " : "") + t;
+          });
+        }
+      }
+    }
+    // ---- pitch counts (P-S: Name pitches-strikes, BF: Name n) ----
+    const pe = { left: "", right: "" };
+    let after = false;
+    for (let i = hIdx + 1; i < lines.length; i++) {
+      const all = text(lines[i].w);
+      if (/^P-S\b/.test(all)) after = true;
+      if (!after) continue;
+      ["left", "right"].forEach((side) => { const t = text(lines[i].w.filter((w) => (side === "left" ? w.x0 < split : w.x0 >= split))); if (t) pe[side] += " " + t; });
+    }
+    ["left", "right"].forEach((side) => {
+      const ex = parseExtras(pe[side]);
+      sides[side].pitchers.forEach((p) => {
+        const k = findExtra(ex["P-S"], p.name);
+        if (k) { const m = String(k.v).match(/(\d+)-(\d+)/); if (m) { p.pitches = +m[1]; p.strikes = +m[2]; } }
+        const b = findExtra(ex.BF, p.name);
+        if (b) p.bf = +b.v || null;
+      });
+    });
+    // ---- line score: header "1 2 3 ... R H E", then away row, home row ----
+    let linescore = null;
+    const lh = lines.findIndex((l, i) => i < (bi < 0 ? lines.length : bi) && /(^|\s)R H E$/.test(text(l.w)) && /^1\b/.test(text(l.w)));
+    if (lh >= 0) {
+      const rowOf = (l) => { const t = text(l.w).split(" "); const nums = t.slice(1); if (nums.length < 4) return null; return { abbr: t[0], inn: nums.slice(0, -3), r: +nums[nums.length - 3], h: +nums[nums.length - 2], e: +nums[nums.length - 1] }; };
+      const a1 = lines[lh + 1] && rowOf(lines[lh + 1]), h1 = lines[lh + 2] && rowOf(lines[lh + 2]);
+      if (a1 && h1) linescore = { away: a1, home: h1 };
+    }
+    return { ...title, date, sides, linescore };
+  }
+  // "2B: Z Araujo, A Burr, TB: E Wild 2, Z Araujo 5, SB: ..." → { "2B": [{ name, v }], ... }
+  function parseExtras(t) {
+    const out = {};
+    const re = /(?:^|,\s*|\s)([A-Z0-9][A-Z0-9/%+-]{0,6}):\s*/g;
+    const marks = [];
+    let m;
+    while ((m = re.exec(t))) marks.push({ key: m[1], at: m.index, from: re.lastIndex });
+    marks.forEach((mk, i) => {
+      const body = t.slice(mk.from, i + 1 < marks.length ? marks[i + 1].at : t.length).trim().replace(/,\s*$/, "");
+      if (/^(LOB)$/.test(mk.key)) { out[mk.key] = [{ name: "", v: body }]; return; }
+      out[mk.key] = body.split(/\s*,\s*/).filter(Boolean).map((x) => { const q = x.match(/^(.*?)(?:\s+(\d+(?:-\d+)?))?$/); return { name: q[1].trim(), v: q[2] || "1" }; });
+    });
+    return out;
+  }
+  // box score names get truncated ("D Andri" / "D Andriani"): match on initial + the shorter last name as a prefix
+  function sameName(a, b) {
+    const pa = String(a).trim().split(/\s+/), pb = String(b).trim().split(/\s+/);
+    if (!pa[0] || !pb[0]) return false;
+    if (pa.length < 2 || pb.length < 2) return pa.join(" ").toLowerCase() === pb.join(" ").toLowerCase();
+    const [f1, l1] = [pa[0].toLowerCase(), pa.slice(1).join(" ").toLowerCase()], [f2, l2] = [pb[0].toLowerCase(), pb.slice(1).join(" ").toLowerCase()];
+    return f1 === f2 && (l1.startsWith(l2) || l2.startsWith(l1));
+  }
+  function findExtra(list, name) { return (list || []).find((x) => sameName(x.name, name)); }
+  // our hitters' lines for one game, with extra-base hits, steals and HBP folded in
+  function battingLines(side) {
+    const ex = parseExtras(side.extras || "");
+    const n = (k, nm) => { const x = findExtra(ex[k], nm); return x ? (+x.v || 1) : 0; };
+    return (side.batting || []).map((b) => ({ ...b, d2: n("2B", b.name), d3: n("3B", b.name), hr: n("HR", b.name), sb: n("SB", b.name), cs: n("CS", b.name), hbp: n("HBP", b.name), tb: n("TB", b.name) }));
   }
 
   // pdf.js gives text runs ({ str, x, w, y }); split them into words with x spread by character count
@@ -790,6 +874,8 @@
       date: box.date, home: weHome, opponent: weHome ? box.away : box.home,
       us: weHome ? box.homeScore : box.awayScore, them: weHome ? box.awayScore : box.homeScore,
       pitchers: box.sides[side].pitchers,
+      batting: battingLines(box.sides[side]),
+      linescore: box.linescore, weHome,
     };
   }
   // jersey number + first initial; a number match with a different initial is someone else (a guest)
@@ -835,7 +921,7 @@
     enforceUnique, enforceUniqueGame, setPosIn, copyInning, copyForward, addInningCopy, dropInning,
     fillInning, autoRotate, addInning, candidates, nextUp, coverSpot, setOutIn, bringInTo,
     inningAudit, gameStatus, seasonBenchSeed, resultOf, record, moveInList, lineupText, orderedRoster,
-    parseICS, classifyEvent, planImport, fmtTime, parseCSV, parseGcStats, matchStatsToRoster, SHOW_COLS, PITCH_COLS, insights, gameForInsights, seasonOf, kindOf, allResults, seasonLabels, sumBatting, sumPitching, parseBoxScore, boxForUs, matchPitcher, splitRuns,
+    parseICS, classifyEvent, planImport, fmtTime, parseCSV, parseGcStats, matchStatsToRoster, SHOW_COLS, PITCH_COLS, insights, gameForInsights, seasonOf, kindOf, allResults, seasonLabels, sumBatting, sumPitching, parseBoxScore, boxForUs, matchPitcher, splitRuns, parseExtras, battingLines,
   };
   root.CRU = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
