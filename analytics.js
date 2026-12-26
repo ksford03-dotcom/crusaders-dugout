@@ -197,7 +197,7 @@
       x.outs += o; x.h += p.h || 0; x.r += p.r || 0; x.er += p.er || 0; x.bb += p.bb || 0; x.so += p.so || 0;
       if (p.pitches) { x.pitches += p.pitches; x.strikes += p.strikes || 0; x.pk += o; }
       if (i === 0) { if (g.us > g.them) x.w++; else if (g.us < g.them) x.l++; }
-      if (p.pitches && p.pitches >= 10) apps.push({ id: p.id, date: g.date, opp: g.opp, outs: o, r: p.r || 0, bb: p.bb || 0, pitches: p.pitches, sPct: (p.strikes || 0) / p.pitches, rPerInn: o ? (p.r || 0) / (o / 3) : null });
+      if (p.pitches) apps.push({ id: p.id, date: g.date, opp: g.opp, outs: o, r: p.r || 0, bb: p.bb || 0, pitches: p.pitches, sPct: (p.strikes || 0) / p.pitches, rPerInn: o ? (p.r || 0) / (o / 3) : null });
     }));
     const list = Object.values(by).map((x) => {
       const ip = x.outs / 3;

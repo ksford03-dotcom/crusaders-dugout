@@ -204,8 +204,9 @@
     const col = PCOLS.find((c) => c[0] === sort);
     const list = P.list.filter((x) => x.outs >= 3).sort((a, b) => { const va = val(a, sort), vb = val(b, sort); if (va == null) return 1; if (vb == null) return -1; return col[3] ? va - vb : vb - va; });
     const W = 340, H = 180, L = 30, B = 22, ymax = 6;
-    const X = (s) => L + ((s - 0.3) / 0.5) * (W - L - 8), Y = (r) => H - B - (Math.min(r, ymax) / ymax) * (H - B - 8);
-    const apps = P.apps.filter((a) => a.sPct >= 0.3 && a.sPct <= 0.8);
+    // strike % axis runs 30%–100%; anything lower sits on the left edge
+    const X = (s) => L + ((Math.max(0.3, Math.min(1, s)) - 0.3) / 0.7) * (W - L - 20), Y = (r) => H - B - (Math.min(r, ymax) / ymax) * (H - B - 8);
+    const apps = P.apps;
     const mine = who ? apps.filter((a) => a.id === who) : apps;
     const s = sel != null ? apps[sel] : null;
     const adv = (id) => C.sumPitching(seasonsShown.map((se) => (se.pitch || {})[id]));
@@ -229,7 +230,7 @@
       </div>
       <svg viewBox=${`0 0 ${W} ${H}`} className="ins-svg" role="img" aria-label="Strike percentage versus runs per inning for each outing">
         ${[0, 2, 4, 6].map((v) => html`<g key=${v}><line x1=${L} x2=${W - 8} y1=${Y(v)} y2=${Y(v)} className="grid" /><text x=${L - 4} y=${Y(v) + 3} className="tick" textAnchor="end">${v}${v === 6 ? "+" : ""}</text></g>`)}
-        ${[0.4, 0.5, 0.6, 0.7].map((v) => html`<g key=${v}><line x1=${X(v)} x2=${X(v)} y1=${8} y2=${H - B} className=${v === 0.6 ? "ax0" : "grid"} /><text x=${X(v)} y=${H - 6} className="tick" textAnchor="middle">${Math.round(v * 100)}%</text></g>`)}
+        ${[0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1].map((v) => html`<g key=${v}><line x1=${X(v)} x2=${X(v)} y1=${8} y2=${H - B} className=${v === 0.6 ? "ax0" : "grid"} /><text x=${X(v)} y=${H - 6} className="tick" textAnchor="middle">${Math.round(v * 100)}%</text></g>`)}
         ${apps.map((a, i) => {
           const on = !who || a.id === who;
           return html`<g key=${i} onClick=${() => setSel(sel === i ? null : i)} style=${{ cursor: "pointer" }}>
@@ -243,7 +244,11 @@
       ${hi.length && lo.length ? html`<div className="ins-split">
         <div><small>${who ? nameOf(who) + ": " : ""}60%+ strikes</small><b>${f1(split(hi))}</b><small>runs/inning · ${hi.length} outing${hi.length === 1 ? "" : "s"}</small></div>
         <div><small>Under 50%</small><b>${f1(split(lo))}</b><small>runs/inning · ${lo.length} outing${lo.length === 1 ? "" : "s"}</small></div>
-      </div>` : who && mine.length ? html`<div className="dim small" style=${{ marginTop: 6 }}>${nameOf(who)}: ${mine.length} outing${mine.length === 1 ? "" : "s"} with pitch counts, all ${hi.length ? "at 60%+ strikes" : lo.length ? "under 50% strikes" : "between 50% and 60% strikes"}.</div>` : null}
+      </div>` : who && mine.length ? (() => {
+        const midN = mine.length - hi.length - lo.length;
+        const part = (A, label) => (A.length ? `${A.length} ${label} (${f1(split(A))} runs/inning)` : null);
+        return html`<div className="dim small" style=${{ marginTop: 6 }}>${nameOf(who)}: ${[part(hi, "at 60%+ strikes"), midN ? `${midN} at 50–60% (${f1(split(mine.filter((a) => a.sPct >= 0.5 && a.sPct < 0.6)))} runs/inning)` : null, part(lo, "under 50%")].filter(Boolean).join(" · ")}.</div>`;
+      })() : null}
     </div>`;
   }
 
@@ -417,7 +422,7 @@
         ${data.H.list.length ? html`<${Section} title="Hitters" sub="Tap a kid for his card: strengths, what to work on, and how"><${Hitters} H=${data.H} nameOf=${nameOf} seasonsShown=${seasonsShown} D=${data.D} onReport=${setReport} /><//>` : null}
         ${data.H.list.length ? html`<${Section} title="Lineup check" sub="Where kids have batted vs how they've produced"><${BiasChecks} H=${data.H} nameOf=${nameOf} ratings=${R} /><//>` : null}
         ${data.P.list.length ? html`<${Section} title="Pitching" sub="Tap a pitcher for his card; pick one to filter the chart"><${Pitching} P=${data.P} nameOf=${nameOf} seasonsShown=${seasonsShown} PD=${data.PD} onReport=${setReport} /><//>` : null}
-        ${data.H.list.length ? html`<${Section} title="Player report cards" sub="Hitting and pitching in one page per kid: strengths, spring focus, and how. Share as an image or print."><${ReportPicker} ids=${team.roster.map((p) => p.id).filter((id) => data.D[id] || data.PD[id])} nameOf=${nameOf} onPick=${setReport} /><//>` : null}
+        ${data.H.list.length ? html`<${Section} title="Player report cards" sub="Hitting and pitching in one page per kid: strengths, spring focus, and how. Share as an image or PDF."><${ReportPicker} ids=${team.roster.map((p) => p.id).filter((id) => data.D[id] || data.PD[id])} nameOf=${nameOf} onPick=${setReport} /><//>` : null}
         ${report ? html`<${ReportCard} key=${report} Sheet=${Sheet} id=${report} nameOf=${nameOf} team=${team} H=${data.H} D=${data.D} P=${data.P} PD=${data.PD} seasonsShown=${seasonsShown} scope=${seasonsShown.length ? seasonsShown.map((x) => x.label).join(" + ") : scope} games=${list} onClose=${() => setReport(null)} />` : null}
         ${Splits ? html`<section className="ins-sec ins-splits"><${Splits} ...${ctx} list=${list} scope=${scope} nameFmt=${nameOf} /></section>` : null}
         <details className="ins-how"><summary>How these numbers work</summary>
