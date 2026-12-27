@@ -3,7 +3,7 @@
   "use strict";
   const { useState, useEffect, useRef, useMemo, useCallback } = React;
   const html = htm.bind(React.createElement);
-  const C = window.CRU;
+  const C = window.CRU, W = window.CRU_ARMS;
   const { BENCH, POSITIONS, OUT_REASONS } = C;
 
   const TEAM = window.DM_TEAM, TEAMS = window.DM_TEAMS;   // the team on screen; switching teams reloads the page
@@ -27,14 +27,15 @@
   const CACHE = KEY(TEAM.id, "cache:v1");
 
   function splitDocs(rows) {
-    let team = null, ratings = null, stats = null; const games = [];
+    let team = null, ratings = null, stats = null, arms = null; const games = [];
     rows.forEach((r) => {
       if (r.path === "meta/ratings") ratings = (r.data && r.data.players) || {};
       else if (r.path === "meta/stats") stats = r.data || { seasons: [] };
+      else if (r.path === "meta/arms") arms = r.data;
       else if (r.path === "meta/team") team = C.normalizeTeam(r.data);
       else if (r.path.startsWith("games/")) { const g = C.normalizeGame(r.data); if (g) games.push(g); }
     });
-    return { team, games, ratings, stats };
+    return { team, games, ratings, stats, arms: W.normalizeArms(arms) };
   }
 
   function useSync(auth) {
@@ -49,6 +50,9 @@
     const [stats, setStatsRaw] = useState((cached && cached.stats) || { seasons: [] });
     const statsRef = useRef({ seasons: [] });
     statsRef.current = stats;
+    const [arms, setArmsRaw] = useState(W.normalizeArms(cached && cached.arms));   // pitch log + weekend plan
+    const armsRef = useRef(null);
+    armsRef.current = arms;
     const [lastSync, setLastSync] = useState(null);
     const pending = useRef({});
     const timers = useRef({});
@@ -59,15 +63,16 @@
     // keep a copy on the phone so the lineup opens with no signal
     useEffect(() => {
       if (!team && !games) return;
-      try { localStorage.setItem(CACHE, JSON.stringify({ team, games, stats })); } catch (e) {}   // ratings retired: never cached
-    }, [team, games, ratings, stats]);
+      try { localStorage.setItem(CACHE, JSON.stringify({ team, games, stats, arms })); } catch (e) {}   // ratings retired: never cached
+    }, [team, games, ratings, stats, arms]);
 
     const loadAll = useCallback(async () => {
       if (!sb) return;
       const { data, error } = await sb.from("team_docs").select("team_id,path,data").eq("team_id", TEAM.id);
       if (error) { console.warn("load", error); setPhase((p) => (p === "loading" ? "slow" : p)); return; }
-      const { team: t, games: gs, ratings: rt, stats: stt } = splitDocs((data || []).filter((r) => r.team_id === TEAM.id));
+      const { team: t, games: gs, ratings: rt, stats: stt, arms: ar } = splitDocs((data || []).filter((r) => r.team_id === TEAM.id));
       if (!pending.current["meta/stats"]) setStatsRaw(stt || { seasons: [] });
+      if (!pending.current["meta/arms"]) setArmsRaw(ar);
       setTeamRaw(pending.current["meta/team"] || t);
       if (!pending.current["meta/ratings"]) setRatingsRaw(rt || {});
       const merged = gs.map((g) => pending.current["games/" + g.id] || g);
@@ -97,6 +102,7 @@
           }
           if (path === "meta/team") setTeamRaw(C.normalizeTeam(msg.new.data));
           else if (path === "meta/ratings") setRatingsRaw((msg.new.data && msg.new.data.players) || {});
+          else if (path === "meta/arms") setArmsRaw(W.normalizeArms(msg.new.data));
           else if (path === "meta/stats") setStatsRaw(msg.new.data || { seasons: [] });
           else if (path.startsWith("games/")) {
             const g = C.normalizeGame(msg.new.data); if (!g) return;
@@ -193,7 +199,13 @@
       setStatsRaw(next); queue("meta/stats", next);
     }, [queue]);
 
-    return { flushAll, phase, writeBlocked, team, games, ratings, stats, lastSync, setTeam, setGame, addGameDoc, deleteGameDoc, setRatings, setStats, reload: loadAll };
+    const setArms = useCallback((fn) => {
+      const next = W.normalizeArms(fn(armsRef.current));
+      armsRef.current = next;
+      setArmsRaw(next); queue("meta/arms", next);
+    }, [queue]);
+
+    return { arms, setArms, flushAll, phase, writeBlocked, team, games, ratings, stats, lastSync, setTeam, setGame, addGameDoc, deleteGameDoc, setRatings, setStats, reload: loadAll };
   }
 
   /* ============================================================ */
@@ -376,6 +388,7 @@
     const setActive = guard((id) => S.setTeam((t) => ({ ...t, activeId: id })));
     const setRatings = guard((fn) => S.setRatings(fn));
     const setStats = guard((fn) => S.setStats(fn));
+    const setArms = guard((fn) => S.setArms(fn));
 
     const addGame = guard((o) => {
       const src = o.copyFrom ? games.find((x) => x.id === o.copyFrom) : null;
@@ -410,7 +423,7 @@
     }));
 
 
-    const ctx = { tab, saveNotes: N.saveNotes, S, A, team, games, ordered, g, canEdit, setGame, setTeam, setActive, addGame, removeGame, moveGame, say, setSheet, view, setView, ratings: {}, setRatings, stats: S.stats || { seasons: [] }, setStats, notes: N.notes, setNote: N.setNote, notesOn: N.notesOn };
+    const ctx = { arms: S.arms, setArms, setTab, tab, saveNotes: N.saveNotes, S, A, team, games, ordered, g, canEdit, setGame, setTeam, setActive, addGame, removeGame, moveGame, say, setSheet, view, setView, ratings: {}, setRatings, stats: S.stats || { seasons: [] }, setStats, notes: N.notes, setNote: N.setNote, notesOn: N.notesOn };
 
     /* ---- screens that replace the app ---- */
     let body;
@@ -418,13 +431,14 @@
     else if (S.phase === "loading") body = html`<${Notice} title="Loading the lineup…">Pulling the shared lineup.<//>`;
     else if (S.phase === "slow" && !team) body = html`<${Notice} title="Still loading">The shared lineup hasn't answered yet. Check your signal and give it a moment.<//>`;
     else if (!team) body = html`<${Notice} title="No roster yet">${!canEdit ? html`<div>An editor needs to set up the roster first.</div><div style=${{ marginTop: 12 }}><${Chip} kind="blue" onClick=${() => setSheet("setup")}>Sign in<//></div>` : html`<${Chip} kind="blue" onClick=${guard(() => { const t = C.makeTeam(); const gm = C.makeGame({ battingOrder: t.roster.map((p) => p.id) }); t.order = [gm.id]; t.activeId = gm.id; S.setTeam(t); S.addGameDoc(gm); })}>Create the ${TEAM.label} roster<//>`}<//>`;
-    else if (!g && !["sched", "insights", "season", "stats"].includes(tab)) body = html`<${Notice} title="No games scheduled">${html`<${Chip} kind="blue" onClick=${() => addGame({})}>Add the first game<//>`}<//>`;
+    else if (!g && !["sched", "insights", "season", "stats", "arms"].includes(tab)) body = html`<${Notice} title="No games scheduled">${html`<${Chip} kind="blue" onClick=${() => addGame({})}>Add the first game<//>`}<//>`;
     else {
       body = tab === "game" ? html`<${Dugout} ...${ctx} />`
         : tab === "plan" ? html`<${Plan} ...${ctx} />`
         : tab === "bat" ? html`<${Batting} ...${ctx} />`
         : tab === "depth" ? html`<${Depth} ...${ctx} />`
         : tab === "sched" ? html`<${Schedule} ...${ctx} />`
+        : tab === "arms" ? html`<${window.CRU_EXTRAS.ArmsTab} ...${ctx} Field=${Field} />`
         : tab === "insights" ? (window.CRU_INSIGHTS ? html`<${window.CRU_INSIGHTS.InsightsTab} ctx=${ctx} Splits=${Insights} Sheet=${Sheet} />` : html`<${Notice} title="Insights didn't load">Reopen the app.<//>`)
         : html`<${Season} ...${ctx} />`;
     }
@@ -432,7 +446,7 @@
     return html`
       <div className="app">
         <${Header} ...${ctx} note=${note} />
-        <main className=${"main" + (tab === "season" || tab === "insights" ? " scroll" : "")}>${body}</main>
+        <main className=${"main" + (tab === "season" || tab === "insights" || tab === "arms" ? " scroll" : "")}>${body}</main>
         <${TabBar} tab=${tab} setTab=${setTab} />
         ${sheet === "teams" && html`<${TeamsSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "setup" && html`<${SetupSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
@@ -493,7 +507,7 @@
   }
 
   function TabBar({ tab, setTab }) {
-    const tabs = [["game", "Dugout"], ["plan", "Plan"], ["bat", "Batting"], ["depth", "Depth"], ["sched", "Schedule"], ["season", "Stats"], ["insights", "Insights"]];
+    const tabs = [["game", "Dugout"], ["plan", "Plan"], ["bat", "Batting"], ["depth", "Depth"], ["arms", "Arms"], ["sched", "Schedule"], ["season", "Stats"], ["insights", "Insights"]];
     return html`<nav className="tabs">${tabs.map(([k, l]) => html`<button key=${k} className=${"tab" + (tab === k ? " on" : "")} onClick=${() => setTab(k)}>${l}</button>`)}</nav>`;
   }
 
@@ -755,7 +769,7 @@
           const now = gm.id === g.id;
           const outN = Object.keys(gm.out || {}).length;
           const res = C.resultOf(gm);
-          return html`<div key=${gm.id} className=${"grow" + (now ? " now" : "")}>
+          return html`<div key=${gm.id} className=${"gamerow" + (now ? " now" : "")}>
             <button className="gmain" onClick=${() => setActive(gm.id)}>
               <span className="gopp">${gm.opponent || "Unnamed opponent"}</span>
               <span className="gmeta">${C.pretty(gm.date)}${gm.time ? " " + C.fmtTime(gm.time) : ""}${gm.home === true ? " · home" : gm.home === false ? " · away" : ""} · ${gm.innings} inn · ${st.playing} in${outN ? ` · ${outN} out` : ""}</span>
@@ -1128,7 +1142,7 @@
   /* ============================================================ */
   /*  One game's stats (from its box score)                        */
   /* ============================================================ */
-  function GameStatsSheet({ team, stats, game, onClose }) {
+  function GameStatsSheet({ team, stats, games, say, game, onClose }) {
     const g = game;
     const nameOf = (id) => { if (String(id).startsWith("guest:")) return String(id).slice(6).replace(/\b\w+/g, (w) => w[0] + w.slice(1).toLowerCase()) + " (guest)"; return C.playerName(team, stats, id) + (C.hasLeft(team, id) ? " (left)" : ""); };
     const box = g.box || {};
@@ -1146,6 +1160,7 @@
         <thead><tr><th className="stick"></th>${ls.home.inn.map((_, i) => html`<th key=${i}>${i + 1}</th>`)}<th>R</th><th>H</th><th>E</th></tr></thead>
         <tbody>${[ls.away, ls.home].map((r, k) => html`<tr key=${k}><td className="stick">${r.abbr}</td>${r.inn.map((x, i) => html`<td key=${i}>${x}</td>`)}<td><b>${r.r}</b></td><td>${r.h}</td><td>${r.e}</td></tr>`)}</tbody>
       </table></div>` : null}
+      ${bat.length ? html`<${window.CRU_EXTRAS.GameAwards} g=${g} games=${games} stats=${stats} nameOf=${nameOf} say=${say} />` : null}
       ${bat.length ? html`<div className="sec-t">Hitting</div>
       <div className="stwrap"><table className="stbl">
         <thead><tr><th className="stick">Player</th><th>Pos</th><th>AB</th><th>R</th><th>H</th><th>RBI</th><th>BB</th><th>K</th><th style=${{ textAlign: "left" }}>Extra</th></tr></thead>
