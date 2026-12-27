@@ -1,0 +1,986 @@
+/* Dugout Manager — pure game logic. No DOM, no React.
+   Loaded by the page as a plain script (window.CRU) and by tests via require(). */
+(function (root) {
+  "use strict";
+
+  const BENCH = "BENCH";
+  const INFIELD = ["P", "C", "1ST", "2ND", "3RD", "SS"];
+  const OUTFIELD = ["LF", "CF", "RF"];
+  const POSITIONS = [...INFIELD, ...OUTFIELD];
+  const OUT_REASONS = ["Can't make it", "Injured", "Sick", "Suspended"];
+
+  const TEAM = (typeof globalThis !== "undefined" && globalThis.DM_TEAM) || {};
+  const TEAM_NAME = TEAM.name || "TEAM";
+  const LEAGUE_LIMIT = TEAM.leagueLimit == null ? null : TEAM.leagueLimit;
+  const DEFAULT_NAMES = Array.from({ length: 10 }, (_, i) => `PLAYER ${i + 1}`);
+
+  const uid = () => Math.random().toString(36).slice(2, 10);
+  const todayISO = () => {
+    const d = new Date();
+    const z = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
+  };
+  const addDays = (iso, n) => {
+    const d = new Date(iso + "T12:00:00");
+    d.setDate(d.getDate() + n);
+    const z = (k) => String(k).padStart(2, "0");
+    return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
+  };
+  const pretty = (iso) => {
+    if (!iso) return "";
+    const [, m, d] = iso.split("-");
+    return `${Number(m)}/${Number(d)}`;
+  };
+
+  const posKind = (p) => (!p || p === BENCH ? "bench" : INFIELD.includes(p) ? "infield" : "outfield");
+
+  /* ------------------------------------------------------------ */
+  /*  Builders                                                     */
+  /* ------------------------------------------------------------ */
+  function makeGame(o) {
+    o = o || {};
+    return {
+      id: o.id || uid(),
+      opponent: o.opponent || "",
+      date: o.date || todayISO(),
+      innings: o.innings || 4,
+      plan: o.plan || {},              // { playerId: [pos per inning] }
+      battingOrder: o.battingOrder || [],
+      out: o.out || {},                // { playerId: reason }
+      inning: o.inning || 0,
+      status: o.status || "planned",   // planned | final
+      us: o.us == null ? null : o.us,
+      them: o.them == null ? null : o.them,
+      time: o.time || null,           // "15:00", from the GameChanger calendar
+      location: o.location || "",
+      home: o.home == null ? null : o.home,
+      gcUid: o.gcUid || null,         // ties the game to its calendar entry
+      runLimit: o.runLimit === undefined ? LEAGUE_LIMIT : o.runLimit,   // runs per inning; null = no limit
+      slowPitcher: !!o.slowPitcher,   // facing a slow pitcher: dings hitters flagged for it
+      kind: o.kind || null,           // "league" | "tournament"; null = see kindOf
+    };
+  }
+
+  function defaultDepth(roster) {
+    const d = {};
+    POSITIONS.forEach((pos) => (d[pos] = roster.map((p) => p.id)));
+    return d;
+  }
+
+  function makeTeam(o) {
+    o = o || {};
+    const roster = o.roster || DEFAULT_NAMES.map((name) => ({ id: uid(), name }));
+    return {
+      name: o.name || TEAM_NAME,
+      roster,
+      depth: o.depth || defaultDepth(roster),
+      order: o.order || [],            // schedule order of game ids
+      activeId: o.activeId || null,
+    };
+  }
+
+  /* fill gaps a partial or older document may have */
+  function normalizeTeam(t) {
+    if (!t || typeof t !== "object") return null;
+    const roster = Array.isArray(t.roster) ? t.roster.filter((p) => p && p.id && p.name) : [];
+    const depth = {};
+    POSITIONS.forEach((pos) => {
+      const list = (t.depth && Array.isArray(t.depth[pos])) ? t.depth[pos] : roster.map((p) => p.id);
+      depth[pos] = list.filter((id) => roster.some((p) => p.id === id));
+    });
+    const former = Array.isArray(t.former) ? t.former.filter((p) => p && p.id && p.name && !roster.some((x) => x.id === p.id)) : [];
+    return {
+      name: t.name || TEAM_NAME,
+      roster,
+      former,
+      depth,
+      order: Array.isArray(t.order) ? t.order : [],
+      activeId: t.activeId || null,
+      gcCalendarUrl: t.gcCalendarUrl || "",
+    };
+  }
+  /* ---- kids who left the team ----
+     team.roster is the current team, so lineups never see anyone else. team.former keeps
+     the names of kids who left. Anyone with saved stats who is on neither list still gets
+     his name from the stats, so a player can't turn into "?". */
+  const isGuestId = (id) => String(id).startsWith("guest:");
+  function formerPlayers(team, stats) {
+    const out = [...(team.former || [])], seen = new Set([...team.roster, ...out].map((p) => p.id));
+    ((stats && stats.seasons) || []).forEach((se) => Object.keys(se.show || {}).forEach((id) => {
+      const s = se.show[id];
+      if (seen.has(id) || isGuestId(id) || !s || !s.Name) return;
+      seen.add(id); out.push({ id, name: `${String(s.Name).trim().split(/\s+/)[0].toUpperCase()}${s.Number ? " - " + s.Number : ""}` });
+    }));
+    return out;
+  }
+  const everyone = (team, stats) => [...team.roster, ...formerPlayers(team, stats)];
+  const hasLeft = (team, id) => !isGuestId(id) && !team.roster.some((p) => p.id === id);
+  const playerName = (team, stats, id) => (everyone(team, stats).find((p) => p.id === id) || {}).name || "Former player";
+  function leaveTeam(t, id) {
+    const p = t.roster.find((x) => x.id === id);
+    if (!p) return t;
+    const depth = {}, pos = [];
+    POSITIONS.forEach((q) => { const l = t.depth[q] || []; if (l.includes(id)) pos.push(q); depth[q] = l.filter((x) => x !== id); });
+    return { ...t, roster: t.roster.filter((x) => x.id !== id), former: [...(t.former || []).filter((x) => x.id !== id), { id, name: p.name, pos }], depth };
+  }
+  function rejoinTeam(t, p) {
+    if (t.roster.some((x) => x.id === p.id)) return t;
+    const depth = {};
+    POSITIONS.forEach((q) => { const l = t.depth[q] || []; depth[q] = !p.pos || p.pos.includes(q) ? [...l.filter((x) => x !== p.id), p.id] : l; });
+    return { ...t, roster: [...t.roster, { id: p.id, name: p.name }], former: (t.former || []).filter((x) => x.id !== p.id), depth };
+  }
+
+  function normalizeGame(g) {
+    if (!g || !g.id) return null;
+    return makeGame({ ...g, plan: g.plan || {}, out: g.out || {}, battingOrder: g.battingOrder || [] });
+  }
+
+  /* ------------------------------------------------------------ */
+  /*  Eligibility and depth                                        */
+  /* ------------------------------------------------------------ */
+  const canPlay = (team, pid, pos) => pos === BENCH || (team.depth[pos] || []).includes(pid);
+  const depthRank = (team, pid, pos) => {
+    const i = (team.depth[pos] || []).indexOf(pid);
+    return i < 0 ? 999 : i;
+  };
+  const isOut = (gm, pid) => !!(gm.out && gm.out[pid]);
+  const available = (team, gm) => team.roster.filter((p) => !isOut(gm, p.id));
+  const posOf = (gm, pid, inn) => ((gm.plan || {})[pid] || [])[inn] || "";
+  const benchIn = (gm, pid) =>
+    ((gm.plan || {})[pid] || []).slice(0, gm.innings).filter((x) => x === BENCH).length;
+  const nameOf = (team, pid) => ((team.roster.find((p) => p.id === pid) || {}).name) || "";
+
+  const clonePlan = (plan) => {
+    const out = {};
+    Object.keys(plan || {}).forEach((k) => (out[k] = (plan[k] || []).slice()));
+    return out;
+  };
+
+  /* ------------------------------------------------------------ */
+  /*  The net: one kid per position, out kids on the bench          */
+  /* ------------------------------------------------------------ */
+  function enforceUniqueGame(team, gm) {
+    const plan = clonePlan(gm.plan);
+    const here = available(team, gm);
+    for (let i = 0; i < gm.innings; i++) {
+      const held = {};
+      here.forEach((p) => {
+        const pos = (plan[p.id] || [])[i];
+        if (!pos || pos === BENCH) return;
+        if (!held[pos]) { held[pos] = p.id; return; }
+        const taken = (q) => here.some((x) => (plan[x.id] || [])[i] === q);
+        const open = POSITIONS.filter((q) => !taken(q));
+        if (!plan[p.id]) plan[p.id] = [];
+        plan[p.id][i] = open.find((q) => canPlay(team, p.id, q)) || open[0] || BENCH;
+      });
+      team.roster.forEach((p) => {
+        if (isOut(gm, p.id) && plan[p.id] && plan[p.id][i] && plan[p.id][i] !== BENCH) plan[p.id][i] = BENCH;
+      });
+    }
+    return { ...gm, plan };
+  }
+  const enforceUnique = (team, games) => games.map((g) => enforceUniqueGame(team, g));
+
+  /* ------------------------------------------------------------ */
+  /*  Moves                                                        */
+  /* ------------------------------------------------------------ */
+  /* put pid at pos for inning inn (and later innings when carry); whoever held
+     that spot in each inning takes the spot pid vacated there */
+  function setPosIn(team, gm, pid, inn, pos, carry) {
+    const plan = clonePlan(gm.plan);
+    if (!plan[pid]) plan[pid] = [];
+    const here = available(team, gm).map((p) => p.id);
+    const last = carry ? gm.innings - 1 : inn;
+    for (let i = inn; i <= last; i++) {
+      const vacated = plan[pid][i];
+      if (pos !== BENCH) {
+        const holder = here.find((q) => q !== pid && (plan[q] || [])[i] === pos);
+        if (holder) { if (!plan[holder]) plan[holder] = []; plan[holder][i] = vacated || BENCH; }
+      }
+      plan[pid][i] = pos;
+    }
+    return enforceUniqueGame(team, { ...gm, plan });
+  }
+
+  function copyInning(gm, from, to) {
+    const plan = clonePlan(gm.plan);
+    Object.keys(plan).forEach((k) => (plan[k][to] = plan[k][from]));
+    return { ...gm, plan };
+  }
+  function copyForward(gm, from) {
+    const plan = clonePlan(gm.plan);
+    Object.keys(plan).forEach((k) => { for (let t = from + 1; t < gm.innings; t++) plan[k][t] = plan[k][from]; });
+    return { ...gm, plan };
+  }
+  function addInningCopy(gm) {
+    const i = gm.innings;
+    const plan = clonePlan(gm.plan);
+    Object.keys(plan).forEach((k) => (plan[k][i] = plan[k][i - 1]));
+    return { ...gm, plan, innings: i + 1 };
+  }
+  function dropInning(gm) {
+    if (gm.innings <= 1) return gm;
+    const n = gm.innings - 1;
+    const plan = clonePlan(gm.plan);
+    Object.keys(plan).forEach((k) => (plan[k] = plan[k].slice(0, n)));
+    return { ...gm, plan, innings: n, inning: Math.min(gm.inning, n - 1) };
+  }
+
+  /* ------------------------------------------------------------ */
+  /*  Auto-fill: fair bench, depth-ordered field                   */
+  /* ------------------------------------------------------------ */
+  function fillInning(team, gm, inn, seed) {
+    const list = available(team, gm);
+    const plan = clonePlan(gm.plan);
+    const prior = {};
+    list.forEach((p) => {
+      prior[p.id] = (seed && seed[p.id]) || 0;
+      for (let i = 0; i < inn; i++) if ((plan[p.id] || [])[i] === BENCH) prior[p.id] += 1;
+    });
+    const benchNeeded = Math.max(0, list.length - POSITIONS.length);
+    const byBench = [...list].sort((a, b) => prior[b.id] - prior[a.id]);
+    const sitters = byBench.slice(byBench.length - benchNeeded).map((p) => p.id);
+    const fielders = list.filter((p) => !sitters.includes(p.id));
+
+    const order = [...POSITIONS].sort(
+      (a, b) => fielders.filter((p) => canPlay(team, p.id, a)).length - fielders.filter((p) => canPlay(team, p.id, b)).length
+    );
+    const used = new Set();
+    order.forEach((pos) => {
+      const timesHere = (p) => { let n = 0; for (let i = 0; i < inn; i++) if ((plan[p.id] || [])[i] === pos) n += 1; return n; };
+      const pick = fielders
+        .filter((p) => !used.has(p.id) && canPlay(team, p.id, pos))
+        .sort((a, b) => timesHere(a) - timesHere(b) || depthRank(team, a.id, pos) - depthRank(team, b.id, pos))[0];
+      if (pick) { used.add(pick.id); if (!plan[pick.id]) plan[pick.id] = []; plan[pick.id][inn] = pos; }
+    });
+    list.forEach((p) => { if (!used.has(p.id)) { if (!plan[p.id]) plan[p.id] = []; plan[p.id][inn] = BENCH; } });
+    return { ...gm, plan };
+  }
+  function autoRotate(team, gm, seed) {
+    let next = { ...gm, plan: {} };
+    team.roster.forEach((p) => (next.plan[p.id] = []));
+    for (let i = 0; i < gm.innings; i++) next = fillInning(team, next, i, seed);
+    return enforceUniqueGame(team, next);
+  }
+  const addInning = (team, gm) => fillInning(team, { ...gm, innings: gm.innings + 1 }, gm.innings);
+
+  /* ------------------------------------------------------------ */
+  /*  Next guy up                                                  */
+  /* ------------------------------------------------------------ */
+  /* candidates for pos in inning inn, best first: on the bench beats in the
+     field, then depth order. Each carries where he is now. */
+  function candidates(team, gm, inn, pos) {
+    return available(team, gm)
+      .filter((p) => canPlay(team, p.id, pos))
+      .map((p) => {
+        const cur = posOf(gm, p.id, inn);
+        return { id: p.id, name: p.name, cur, free: !cur || cur === BENCH, rank: depthRank(team, p.id, pos) };
+      })
+      .filter((c) => c.cur !== pos)
+      .sort((a, b) => (a.free === b.free ? a.rank - b.rank : a.free ? -1 : 1));
+  }
+  function nextUp(team, gm, inn, pos) {
+    return candidates(team, gm, inn, pos)[0] || null;
+  }
+
+  /* cover an open spot in inning inn with the next guy up. Prefers someone on
+     the bench; otherwise pulls the top depth-chart man off his position and
+     covers the hole he leaves the same way, a few links deep. Returns the new
+     game and the chain of moves made, e.g. ["ZANDER P→C", "AUGUST BENCH→P"]. */
+  function coverSpot(team, gm, inn, pos, exclude, depth) {
+    exclude = exclude || [];
+    depth = depth == null ? 3 : depth;
+    const moves = [];
+    if (depth <= 0) return { gm, moves };
+    const list = candidates(team, gm, inn, pos).filter((c) => !exclude.includes(c.id));
+    const c = list.find((x) => x.free) || list[0];
+    if (!c) return { gm, moves };
+    const plan = clonePlan(gm.plan);
+    if (!plan[c.id]) plan[c.id] = [];
+    const from = plan[c.id][inn];
+    plan[c.id][inn] = pos;
+    let next = { ...gm, plan };
+    moves.push(`${c.name} ${from && from !== BENCH ? from : "bench"}→${pos}`);
+    if (from && from !== BENCH) {
+      const r = coverSpot(team, next, inn, from, [...exclude, c.id], depth - 1);
+      next = r.gm; moves.push(...r.moves);
+    }
+    return { gm: next, moves };
+  }
+
+  /* ------------------------------------------------------------ */
+  /*  Availability                                                 */
+  /* ------------------------------------------------------------ */
+  /* mark pid out (reason) or back in (null). Out: bench him and cover each
+     spot he held with the next guy up for that position. */
+  function setOutIn(team, gm, pid, reason) {
+    const out = { ...(gm.out || {}) };
+    if (reason) out[pid] = reason; else delete out[pid];
+    if (!reason) return { ...gm, out };
+    let next = { ...gm, out, plan: clonePlan(gm.plan) };
+    for (let i = 0; i < gm.innings; i++) {
+      const vacated = (next.plan[pid] || [])[i];
+      if (next.plan[pid]) next.plan[pid][i] = BENCH;
+      if (!vacated || vacated === BENCH) continue;
+      next = coverSpot(team, next, i, vacated, [pid]).gm;
+    }
+    return enforceUniqueGame(team, next);
+  }
+
+  /* he showed up: clear the flag, sit him for innings already played, and
+     work him in from inning fromInn on */
+  function bringInTo(team, gm, pid, fromInn) {
+    const out = { ...(gm.out || {}) };
+    delete out[pid];
+    let next = { ...gm, out, plan: clonePlan(gm.plan) };
+    if (!next.battingOrder.includes(pid)) next.battingOrder = [...next.battingOrder, pid];
+    if (!next.plan[pid]) next.plan[pid] = [];
+    for (let i = 0; i < fromInn; i++) next.plan[pid][i] = next.plan[pid][i] || BENCH;
+    for (let i = fromInn; i < next.innings; i++) next = fillInning(team, next, i);
+    return enforceUniqueGame(team, next);
+  }
+
+  /* ------------------------------------------------------------ */
+  /*  Reports                                                      */
+  /* ------------------------------------------------------------ */
+  function inningAudit(team, gm, inn) {
+    const taken = {};
+    const here = available(team, gm);
+    here.forEach((p) => { const pos = posOf(gm, p.id, inn); if (pos && pos !== BENCH) (taken[pos] = taken[pos] || []).push(p); });
+    const dupes = Object.entries(taken).filter(([, v]) => v.length > 1);
+    const empty = POSITIONS.filter((p) => !taken[p]);
+    const unset = here.filter((p) => !posOf(gm, p.id, inn));
+    const illegal = [];
+    Object.entries(taken).forEach(([pos, ps]) => ps.forEach((p) => { if (!canPlay(team, p.id, pos)) illegal.push(`${p.name} isn't on the ${pos} depth chart`); }));
+    return { dupes, empty, unset, illegal, ok: !dupes.length && !empty.length && !unset.length && !illegal.length };
+  }
+  function gameStatus(team, gm) {
+    let holes = 0, unset = 0;
+    const here = available(team, gm);
+    for (let i = 0; i < gm.innings; i++) {
+      const taken = {};
+      here.forEach((p) => { const pos = posOf(gm, p.id, i); if (pos && pos !== BENCH) taken[pos] = true; if (!pos) unset += 1; });
+      holes += POSITIONS.filter((q) => !taken[q]).length;
+    }
+    return { holes, unset, ready: holes === 0 && unset === 0, playing: here.length };
+  }
+  function seasonBenchSeed(team, games, exceptId) {
+    const seed = {};
+    team.roster.forEach((p) => (seed[p.id] = 0));
+    games.forEach((g) => {
+      if (g.status !== "final" || g.id === exceptId) return;
+      team.roster.forEach((p) => (seed[p.id] += benchIn(g, p.id)));
+    });
+    return seed;
+  }
+
+  const resultOf = (gm) => {
+    if (gm.status !== "final" || gm.us == null || gm.them == null) return null;
+    return gm.us > gm.them ? "W" : gm.us < gm.them ? "L" : "T";
+  };
+  function record(games) {
+    const r = { w: 0, l: 0, t: 0, rf: 0, ra: 0 };
+    games.forEach((g) => {
+      const x = resultOf(g);
+      if (!x) return;
+      if (x === "W") r.w += 1; else if (x === "L") r.l += 1; else r.t += 1;
+      r.rf += Number(g.us) || 0; r.ra += Number(g.them) || 0;
+    });
+    return r;
+  }
+
+  function moveInList(arr, from, to) {
+    const a = arr.slice();
+    if (from < 0 || from >= a.length || to < 0 || to >= a.length || from === to) return a;
+    const [x] = a.splice(from, 1);
+    a.splice(to, 0, x);
+    return a;
+  }
+
+  function lineupText(team, gm) {
+    const order = gm.battingOrder.filter((id) => !isOut(gm, id) && team.roster.some((p) => p.id === id));
+    const L = [];
+    L.push(`${team.name}${gm.opponent ? `${gm.home === false ? " @ " : " vs "}${gm.opponent}` : ""} — ${pretty(gm.date)}${gm.time ? " " + fmtTime(gm.time) : ""}`);
+    if (gm.location) L.push(gm.location);
+    L.push("", "BATTING");
+    order.forEach((id, i) => L.push(`${i + 1}. ${nameOf(team, id)} — ${posOf(gm, id, 0) || "—"}`));
+    L.push("", "BY INNING");
+    order.forEach((id) => L.push(`${nameOf(team, id)}: ${[...Array(gm.innings).keys()].map((i) => posOf(gm, id, i) || "—").join(" / ")}`));
+    const out = Object.entries(gm.out || {}).map(([id, r]) => `${nameOf(team, id)} (${r})`);
+    if (out.length) L.push("", `Out: ${out.join(", ")}`);
+    return L.join("\n");
+  }
+
+  /* players in batting order, then anyone missing from it */
+  function orderedRoster(team, gm) {
+    const seen = new Set();
+    const out = [];
+    (gm.battingOrder || []).forEach((id) => { const p = team.roster.find((x) => x.id === id); if (p && !seen.has(id)) { seen.add(id); out.push(p); } });
+    team.roster.forEach((p) => { if (!seen.has(p.id)) out.push(p); });
+    return out;
+  }
+
+  /* ------------------------------------------------------------ */
+  /*  GameChanger schedule (calendar feed, .ics)                    */
+  /* ------------------------------------------------------------ */
+  const TZ = "America/Chicago";
+  const pad2 = (n) => String(n).padStart(2, "0");
+
+  /* "20270306T150000Z" | "20270306T090000" | "20270306" -> {date, time} in TZ */
+  function icsDate(value, params) {
+    const v = String(value || "").trim();
+    const m = v.match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?(Z)?)?$/);
+    if (!m) return null;
+    const [, y, mo, d, hh, mm, , z] = m;
+    if (!hh || /VALUE=DATE(?!-)/i.test(params || "")) return { date: `${y}-${mo}-${d}`, time: null };
+    if (!z) return { date: `${y}-${mo}-${d}`, time: `${hh}:${mm}` }; // already local (TZID or floating)
+    const t = new Date(Date.UTC(+y, +mo - 1, +d, +hh, +mm));
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat("en-US", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+        .formatToParts(t).map((p) => [p.type, p.value])
+    );
+    return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
+  }
+
+  const icsText = (s) => String(s || "").replace(/\\n/gi, " ").replace(/\\([,;\\])/g, "$1").replace(/\s+/g, " ").trim();
+
+  function parseICS(text) {
+    const lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
+    const unfolded = [];
+    lines.forEach((l) => { if (/^[ \t]/.test(l) && unfolded.length) unfolded[unfolded.length - 1] += l.slice(1); else unfolded.push(l); });
+    const events = [];
+    let cur = null;
+    unfolded.forEach((line) => {
+      if (/^BEGIN:VEVENT/i.test(line)) { cur = {}; return; }
+      if (/^END:VEVENT/i.test(line)) { if (cur) events.push(cur); cur = null; return; }
+      if (!cur) return;
+      const i = line.indexOf(":"); if (i < 0) return;
+      const head = line.slice(0, i), value = line.slice(i + 1);
+      const [name, ...params] = head.split(";");
+      const key = name.toUpperCase(), p = params.join(";");
+      if (key === "UID") cur.uid = value.trim();
+      else if (key === "SUMMARY") cur.summary = icsText(value);
+      else if (key === "LOCATION") cur.location = icsText(value);
+      else if (key === "STATUS") cur.status = value.trim().toUpperCase();
+      else if (key === "DTSTART") { const d = icsDate(value, p); if (d) { cur.date = d.date; cur.time = d.time; } }
+    });
+    return events.filter((e) => e.date);
+  }
+
+  const NOT_GAME = /\b(practice|practices|meeting|pictures?|photos?|party|fundrais\w*|banquet|tryouts?|evaluations?|workouts?|cages?|clinics?|bp|batting practice|team\s+(dinner|bonding))\b/i;
+
+  /* what is this calendar entry? {kind: game|other|skip, opponent, home} */
+  function classifyEvent(ev, teamName) {
+    const s = (ev.summary || "").trim();
+    if (ev.status === "CANCELLED") return { kind: "skip", why: "cancelled" };
+    if (NOT_GAME.test(s)) return { kind: "skip", why: "practice/other" };
+    const ours = new RegExp(`\\b(${[...[teamName || ""].filter(Boolean).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), ...(TEAM.ours || [])].join("|")})\\b`, "i");
+    const clean = (x) => (x || "").replace(ours, "").replace(/\((home|away)\)/i, "").replace(/^[\s\-–:|,]+|[\s\-–:|,]+$/g, "").trim();
+    const m = s.match(/^(.*?)\s*(?:\b(vs\.?|v\.)|(@)|\b(at)\b)\s*(.*)$/i);
+    if (m) {
+      const left = m[1], sep = (m[2] || m[3] || m[4] || "").toLowerCase(), right = m[5];
+      const away = sep === "@" || sep === "at";
+      const leftOurs = !clean(left) || ours.test(left);
+      if (leftOurs) return { kind: "game", opponent: clean(right), home: !away };
+      if (ours.test(right)) return { kind: "game", opponent: clean(left), home: away };
+      return { kind: "game", opponent: clean(right) || clean(left), home: !away };
+    }
+    if (/\b(game|scrimmage|tournament|tourney|playoff|championship)\b/i.test(s)) return { kind: "game", opponent: clean(s), home: null };
+    return { kind: "other", opponent: clean(s), home: null };
+  }
+
+  /* compare the feed with the games already in the app */
+  function planImport(team, games, events) {
+    const rows = [];
+    const seen = new Set();
+    events.forEach((ev) => {
+      const c = classifyEvent(ev, team && team.name);
+      const match = games.find((g) => g.gcUid && g.gcUid === ev.uid)
+        || games.find((g) => !g.gcUid && g.date === ev.date && c.opponent && (g.opponent || "").toLowerCase() === c.opponent.toLowerCase());
+      if (match) seen.add(match.id);
+      const incoming = { opponent: c.opponent || ev.summary || "", date: ev.date, time: ev.time || null, location: ev.location || "", home: c.home, gcUid: ev.uid || null };
+      let action;
+      if (c.kind === "skip") action = match && c.why === "cancelled" && match.status !== "final" ? "cancelled" : "skip";
+      else if (!match) action = c.kind === "game" ? "add" : "maybe";
+      else if (match.status === "final") action = "same";
+      else {
+        const changed = ["date", "time", "location", "opponent"].filter((k) => (match[k] || "") !== (incoming[k] || ""));
+        action = changed.length ? "update" : "same";
+        incoming.changed = changed;
+      }
+      rows.push({ key: ev.uid || `${ev.date}|${ev.summary}`, summary: ev.summary || "", why: c.why, action, matchId: match ? match.id : null, ...incoming });
+    });
+    const gone = games.filter((g) => g.gcUid && g.status !== "final" && !seen.has(g.id));
+    rows.sort((a, b) => (a.date + (a.time || "")).localeCompare(b.date + (b.time || "")));
+    return { rows, gone };
+  }
+
+  /* ------------------------------------------------------------ */
+  /*  GameChanger season stats (CSV export)                         */
+  /* ------------------------------------------------------------ */
+  function parseCSV(text) {
+    const rows = []; let row = [], cell = "", q = false;
+    const t = String(text || "").replace(/^\uFEFF/, "");
+    for (let i = 0; i < t.length; i++) {
+      const ch = t[i];
+      if (q) {
+        if (ch === '"') { if (t[i + 1] === '"') { cell += '"'; i++; } else q = false; }
+        else cell += ch;
+      } else if (ch === '"') q = true;
+      else if (ch === ",") { row.push(cell); cell = ""; }
+      else if (ch === "\n" || ch === "\r") {
+        if (ch === "\r" && t[i + 1] === "\n") i++;
+        row.push(cell); rows.push(row); row = []; cell = "";
+      } else cell += ch;
+    }
+    if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
+    return rows;
+  }
+
+  /* the export's columns kept for display, in the order the stats screen shows them */
+  const SHOW_COLS = ["GP", "PA", "AB", "H", "1B", "2B", "3B", "HR", "R", "RBI", "BB", "HBP", "SO", "K-L", "SB", "CS", "PIK",
+    "AVG", "OBP", "SLG", "OPS", "QAB", "QAB%", "C%", "BB/K", "PS/PA", "2S+3%", "6+%", "BA/RISP", "LOB", "2OUTRBI", "XBH", "TB", "SAC", "ROE"];
+
+  /* → {players: [{number, first, last, counts, show}], roeTracked, team} or {error} */
+  const PITCH_COLS = ["GP","GS","IP","BF","#P","W","L","SV","H","R","ER","BB","SO","K-L","HBP","WP","BK","ERA","WHIP","BAA",
+    "S%","FPS%","BB/INN","0BBINN","123INN","<13","P/IP","P/BF","K/BF","K/BB","LOO","1ST2OUT","SB","CS","PIK","LOB","FIP"];
+  function parseGcStats(text) {
+    const rows = parseCSV(text);
+    const hi = rows.findIndex((r) => r.includes("PA") && r.includes("AB") && r.includes("First"));
+    if (hi < 0) return { error: "That doesn't look like a GameChanger stats export (no PA / AB / First columns)." };
+    const hdr = rows[hi];
+    const sec = hi > 0 ? rows[hi - 1] : [];
+    const pitch = sec.findIndex((x) => /pitching/i.test(x || ""));
+    const end = pitch > 0 ? pitch : hdr.length;
+    const col = {};
+    hdr.slice(0, end).forEach((h, i) => { if (h && col[h] == null) col[h] = i; });
+    // pitching block: from the "Pitching" label to the next section label
+    const pcol = {};
+    if (pitch > 0) {
+      let pend = sec.findIndex((x, i) => i > pitch && x && x.trim());
+      if (pend < 0) pend = hdr.length;
+      for (let i = pitch; i < pend; i++) if (hdr[i] && pcol[hdr[i]] == null) pcol[hdr[i]] = i;
+    }
+    const need = ["PA", "BB", "SO", "1B", "2B", "3B", "HR"];
+    const miss = need.filter((h) => col[h] == null);
+    if (miss.length) return { error: `The export is missing ${miss.join(", ")}. Export the season batting stats.` };
+    const n = (r, h) => { const v = parseFloat(String(r[col[h]] == null ? "" : r[col[h]]).replace(/[^0-9.\-]/g, "")); return isFinite(v) ? v : 0; };
+    const players = [];
+    let teamRoe = 0;
+    for (let i = hi + 1; i < rows.length; i++) {
+      const r = rows[i];
+      const first = (r[col.First] || "").trim(), last = (r[col.Last] || "").trim(), num0 = (r[col.Number] || "").trim();
+      if (/^totals$/i.test(num0) || /^glossary/i.test(num0)) break;
+      if (!first && !last) continue;
+      const counts = {
+        pa: n(r, "PA"), bb: n(r, "BB") + n(r, "HBP"), k: n(r, "SO"),
+        s1: n(r, "1B"), s2: n(r, "2B"), s3: n(r, "3B"), hr: n(r, "HR"), roe: n(r, "ROE"),
+        sb: n(r, "SB"), cs: n(r, "CS") + n(r, "PIK"),
+      };
+      counts.onFirst = counts.s1 + counts.bb + counts.roe + n(r, "FC");
+      teamRoe += counts.roe + n(r, "FC");
+      const show = {};
+      SHOW_COLS.forEach((h) => { if (col[h] != null && r[col[h]] !== "") show[h] = r[col[h]]; });
+      let pitching = null;
+      const ip = String(r[pcol.IP] == null ? "" : r[pcol.IP]).trim();
+      if (pcol.IP != null && ip && parseFloat(ip) > 0 || (pcol.BF != null && parseFloat(r[pcol.BF]) > 0)) {
+        pitching = {};
+        PITCH_COLS.forEach((h) => { if (pcol[h] != null && r[pcol[h]] !== "") pitching[h] = r[pcol[h]]; });
+      }
+      if (counts.pa > 0 || pitching) players.push({ number: num0, first, last, counts, show, pitching, fc: n(r, "FC") });
+    }
+    if (!players.length) return { error: "No players with plate appearances in that file." };
+    // Some scorers never use ROE and log every no-hit reach as FC: count those as reaching base
+    if (TEAM.fcAsReach && !players.some((p) => p.counts.roe > 0)) players.forEach((p) => { p.counts.roe = n0(p.fc); });
+    players.forEach((p) => delete p.fc);
+    return { players, roeTracked: teamRoe > 0 };
+  }
+
+
+  /* ---------- season insights: records split by what happened ---------- */
+  // games: [{ date, opp, home, us, them, starter }]
+  function insights(games) {
+    const fin = games.filter((g) => g.us != null && g.them != null);
+    const rec = (list) => {
+      const r = { w: 0, l: 0, t: 0, n: list.length, rf: 0, ra: 0 };
+      list.forEach((g) => { r.rf += g.us; r.ra += g.them; if (g.us > g.them) r.w++; else if (g.us < g.them) r.l++; else r.t++; });
+      return r;
+    };
+    const bucket = (key, ranges) => ranges.map(([lo, hi, label]) => ({ label, ...rec(fin.filter((g) => g[key] >= lo && g[key] <= hi)) })).filter((x) => x.n);
+    const out = { all: rec(fin), groups: [] };
+    if (!fin.length) return out;
+    out.groups.push({ title: "When we score", rows: bucket("us", [[0, 4, "0–4 runs"], [5, 7, "5–7 runs"], [8, 10, "8–10 runs"], [11, 99, "11+ runs"]]) });
+    out.groups.push({ title: "When they score", rows: bucket("them", [[0, 3, "0–3 runs"], [4, 6, "4–6 runs"], [7, 9, "7–9 runs"], [10, 99, "10+ runs"]]) });
+    const margin = (g) => Math.abs(g.us - g.them);
+    out.groups.push({ title: "Game type", rows: [
+      { label: "One-run games", ...rec(fin.filter((g) => margin(g) === 1)) },
+      { label: "Decided by 2–4", ...rec(fin.filter((g) => margin(g) >= 2 && margin(g) <= 4)) },
+      { label: "Decided by 5+", ...rec(fin.filter((g) => margin(g) >= 5)) },
+      { label: "Home (vs.)", ...rec(fin.filter((g) => g.home === true)) },
+      { label: "Away (@)", ...rec(fin.filter((g) => g.home === false)) },
+    ].filter((x) => x.n) });
+    const months = {};
+    fin.forEach((g) => { const m = String(g.date || "").slice(0, 7); if (m) (months[m] = months[m] || []).push(g); });
+    const MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+    out.groups.push({ title: "By month", rows: Object.keys(months).sort().map((m) => ({ label: MON[Number(m.slice(5, 7)) - 1], ...rec(months[m]) })) });
+    const st = {};
+    fin.forEach((g) => { if (g.starter) (st[g.starter] = st[g.starter] || []).push(g); });
+    const srows = Object.keys(st).map((id) => ({ id, ...rec(st[id]) })).sort((a, b) => b.n - a.n || (b.w / b.n) - (a.w / a.n));
+    out.starters = srows;
+    out.noStarter = fin.filter((g) => !g.starter).length;
+    // every pitcher who threw in a game: record in those games, plus his own line across them
+    const ap = {};
+    fin.forEach((g) => (g.pitchers || []).forEach((pl) => {
+      const a = (ap[pl.id] = ap[pl.id] || { id: pl.id, games: [], outs: 0, r: 0, er: 0, erKnown: true, starts: 0 });
+      a.games.push(g);
+      const [w, f] = String(pl.ip == null ? "" : pl.ip).split(".");
+      a.outs += (Number(w) || 0) * 3 + (Number(f) || 0);
+      a.r += Number(pl.r) || 0;
+      if (pl.er == null) a.erKnown = false; else a.er += Number(pl.er) || 0;
+      if (g.starter === pl.id) a.starts++;
+    }));
+    out.appearances = Object.values(ap).map((a) => {
+      const ip = a.outs / 3;
+      return { id: a.id, ...rec(a.games), starts: a.starts, ip: `${Math.floor(a.outs / 3)}.${a.outs % 3}`,
+        era: a.erKnown && ip ? (a.er * 6 / ip) : null, ra6: ip ? (a.r * 6 / ip) : null };
+    }).sort((x, y) => y.n - x.n || (y.w / y.n) - (x.w / x.n));
+    return out;
+  }
+  // a game from this app → insights shape; the starter is whoever plays P in the 1st inning
+  function gameForInsights(g) {
+    if (g.pitchers && g.pitchers.length) {   // from an imported box score: the real lines
+      return { date: g.date, opp: g.opponent, home: g.home == null ? null : !!g.home, us: g.us, them: g.them, starter: g.starter || g.pitchers[0].id, pitchers: g.pitchers };
+    }
+    const plan = g.plan || {};
+    const starter = Object.keys(plan).find((id) => (plan[id] || [])[0] === "P") || g.starter || null;
+    // innings at P from the plan; runs aren't tracked per pitcher here
+    const pitchers = Object.keys(plan).map((id) => ({ id, ip: `${(plan[id] || []).filter((x) => x === "P").length}.0`, r: null, er: null }))
+      .filter((x) => x.ip !== "0.0").sort((a, b) => (a.id === starter ? -1 : b.id === starter ? 1 : 0));
+    return { date: g.date, opp: g.opponent, home: g.home == null ? null : !!g.home, us: g.us, them: g.them, starter, pitchers };
+  }
+
+
+  /* ---------- seasons, game types, and all-seasons stat totals ---------- */
+  // Aug–Dec = Fall, Jan–Jul = Spring
+  function seasonOf(dateISO) {
+    const y = Number(String(dateISO || "").slice(0, 4)), m = Number(String(dateISO || "").slice(5, 7));
+    if (!y || !m) return "";
+    return `${m >= 8 ? "Fall" : "Spring"} ${y}`;
+  }
+  const seasonSortKey = (label) => { const m = String(label).match(/(spring|summer|fall|winter)\s+(\d{4})/i); if (!m) return label; return m[2] + ({ winter: 0, spring: 1, summer: 2, fall: 3 })[m[1].toLowerCase()]; };
+  function kindOf(g) { return g.kind || (LEAGUE_LIMIT != null && g.runLimit === null ? "tournament" : "league"); }
+
+  // every game we know a result for: this app's final games plus imported seasons' results
+  function allResults(games, stats) {
+    const out = [];
+    (games || []).forEach((g) => {
+      if (g.status !== "final" || g.us == null || g.them == null) return;
+      out.push({ ...gameForInsights(g), season: seasonOf(g.date), kind: kindOf(g), src: "app", ref: g.id });
+    });
+    ((stats && stats.seasons) || []).forEach((se) => (se.games || []).forEach((g, i) => {
+      out.push({ ...g, season: se.label || seasonOf(g.date), kind: g.kind || "league", src: "hist", ref: se.id, idx: i });
+    }));
+    return out.sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  }
+  function seasonLabels(games, stats) {
+    const set = new Set();
+    allResults(games, stats).forEach((g) => g.season && set.add(g.season));
+    (games || []).forEach((g) => { const s = seasonOf(g.date); if (s) set.add(s); });
+    ((stats && stats.seasons) || []).forEach((se) => se.label && set.add(se.label));
+    // always offer the season we're in and the next one, so a new season has a chip before its first game
+    const today = new Date().toISOString().slice(0, 10), cur = seasonOf(today);
+    set.add(cur);
+    const y = Number(today.slice(0, 4));
+    set.add(/^Fall/.test(cur) ? `Spring ${y + 1}` : `Fall ${y}`);
+    return [...set].sort((a, b) => String(seasonSortKey(a)).localeCompare(String(seasonSortKey(b))));
+  }
+
+  const n0 = (v) => { const x = parseFloat(String(v == null ? "" : v).replace(/[^0-9.\-]/g, "")); return isFinite(x) ? x : 0; };
+  const f3 = (x) => (isFinite(x) ? (x >= 1 ? x.toFixed(3) : x.toFixed(3).replace(/^0/, "")) : "-");
+  const f2 = (x) => (isFinite(x) ? x.toFixed(2) : "-");
+  const BAT_SUM = ["GP","PA","AB","H","1B","2B","3B","HR","R","RBI","BB","HBP","SO","K-L","SB","CS","PIK","QAB","LOB","2OUTRBI","XBH","TB","SAC","ROE"];
+  // add up hitting lines from several seasons; rates are recomputed from the totals
+  function sumBatting(rows) {
+    rows = rows.filter(Boolean);
+    if (!rows.length) return null;
+    if (rows.length === 1) return rows[0];
+    const t = {};
+    BAT_SUM.forEach((k) => { t[k] = rows.reduce((a, r) => a + n0(r[k]), 0); });
+    const pa = t.PA, ab = t.AB;
+    const wavg = (k) => { const w = rows.reduce((a, r) => a + n0(r.PA), 0); return w ? rows.reduce((a, r) => a + n0(r[k]) * n0(r.PA), 0) / w : NaN; };
+    const out = {};
+    BAT_SUM.forEach((k) => { out[k] = String(t[k]); });
+    const obp = (t.H + t.BB + t.HBP) / (ab + t.BB + t.HBP), slg = t.TB / ab;
+    Object.assign(out, {
+      AVG: f3(t.H / ab), OBP: f3(obp), SLG: f3(slg), OPS: f3(obp + slg),
+      "QAB%": f2(t.QAB / pa * 100), "C%": f2((ab - t.SO) / ab * 100), "BB/K": f3(t.BB / t.SO),
+      "PS/PA": f3(wavg("PS/PA")), "2S+3%": f2(wavg("2S+3%")), "6+%": f2(wavg("6+%")),
+    });
+    return out;
+  }
+  const ipToOuts = (ip) => { const [w, f] = String(ip || "0").split("."); return n0(w) * 3 + n0(f); };
+  const outsToIp = (o) => `${Math.floor(o / 3)}.${o % 3}`;
+  const PIT_SUM = ["GP","GS","BF","#P","W","L","SV","H","R","ER","BB","SO","K-L","HBP","WP","BK","0BBINN","123INN","<13","LOO","1ST2OUT","SB","CS","PIK","LOB"];
+  function sumPitching(rows) {
+    rows = rows.filter(Boolean);
+    if (!rows.length) return null;
+    if (rows.length === 1) return rows[0];
+    const t = {};
+    PIT_SUM.forEach((k) => { t[k] = rows.reduce((a, r) => a + n0(r[k]), 0); });
+    const outs = rows.reduce((a, r) => a + ipToOuts(r.IP), 0), ip = outs / 3;
+    const wavg = (k, w) => { const W = rows.reduce((a, r) => a + n0(r[w]), 0); return W ? rows.reduce((a, r) => a + n0(r[k]) * n0(r[w]), 0) / W : NaN; };
+    const out = {};
+    PIT_SUM.forEach((k) => { out[k] = String(t[k]); });
+    Object.assign(out, {
+      IP: outsToIp(outs), ERA: f2(t.ER * 6 / ip), WHIP: f3(ip ? (t.H + t.BB) / ip : NaN),
+      BAA: f3(t.H / (t.BF - t.BB - t.HBP)), "S%": f2(wavg("S%", "#P")), "FPS%": f2(wavg("FPS%", "BF")),
+      "BB/INN": f3(t.BB / ip), "P/IP": (t["#P"] / ip).toFixed(1), "P/BF": f3(t["#P"] / t.BF),
+      "K/BF": f3(t.SO / t.BF), "K/BB": f3(t.SO / t.BB),
+    });
+    return out;
+  }
+
+
+  /* ---------- GameChanger box score (PDF) ---------- */
+  // words: [{ t, x0, x1, y }] with y growing down the page. Returns teams, score, date and both pitching tables.
+  function parseBoxScore(words) {
+    const lines = [];
+    // GameChanger PDFs carry stray single lowercase letters drawn over names; drop them
+    words = words.filter((w) => w.t && w.t.trim() && !/^[a-z]$/.test(w.t.trim()));
+    [...words].sort((a, b) => a.y - b.y || a.x0 - b.x0).forEach((w) => {
+      const L = lines.find((l) => Math.abs(l.y - w.y) < 3);
+      if (L) L.w.push(w); else lines.push({ y: w.y, w: [w] });
+    });
+    // a long team name can run into its first column header ("Ellis 9UAB", "9u-GRIP"): split it off
+    lines.forEach((l) => {
+      const has = (t) => l.w.some((w) => w.t === t);
+      if (!has("H") || !has("R") || !has("BB") || !has("SO")) return;
+      l.w = l.w.flatMap((w) => {
+        const m = w.t.match(/^(.+)(IP|AB)$/);
+        if (!m) return [w];
+        const cut = w.x1 - (w.x1 - w.x0) * 2 / w.t.length;
+        return [{ ...w, t: m[1], x1: cut }, { ...w, t: m[2], x0: cut }];
+      });
+    });
+    lines.forEach((l) => l.w.sort((a, b) => a.x0 - b.x0));
+    const text = (ws) => ws.map((w) => w.t).join(" ").replace(/\s+/g, " ").trim();
+    let title = null, date = null, dateY = null;
+    for (const l of lines) {
+      const t = text(l.w);
+      if (!date) {
+        const m = t.match(/(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),\s*(\d{4})/i);
+        if (m) { const mo = ["january","february","march","april","may","june","july","august","september","october","november","december"].indexOf(m[1].toLowerCase()) + 1; date = `${m[3]}-${String(mo).padStart(2, "0")}-${String(m[2]).padStart(2, "0")}`; dateY = l.y; }
+      }
+    }
+    // title: "Away N - M Home" at the top; long team names wrap onto extra lines, so split the words by the score's position
+    const top = lines.filter((l) => dateY == null ? l.y < (lines[0].y + 40) : l.y < dateY);
+    for (const l of top) {
+      for (let i = 0; i + 2 < l.w.length && !title; i++) {
+        if (/^\d+$/.test(l.w[i].t) && l.w[i + 1].t === "-" && /^\d+$/.test(l.w[i + 2].t)) {
+          const x0 = l.w[i].x0, x1 = l.w[i + 2].x1;
+          const all = top.flatMap((q) => q.w).filter((w) => w !== l.w[i] && w !== l.w[i + 1] && w !== l.w[i + 2]);
+          const away = text(all.filter((w) => w.x1 <= x0 + 1)), home = text(all.filter((w) => w.x0 >= x1 - 1));
+          if (away && home) title = { away, awayScore: +l.w[i].t, homeScore: +l.w[i + 2].t, home };
+        }
+      }
+    }
+    if (!title) return { error: "Couldn't find the score line. Is this a GameChanger box score PDF?" };
+    const pi = lines.findIndex((l) => /^PITCHING\b/i.test(text(l.w)));
+    if (pi < 0) return { error: "Couldn't find the pitching table in that PDF." };
+    // header: "<Team A> IP H R ER BB SO HR <Team B> IP H R ER BB SO HR" — split after the first HR
+    const hl = lines.slice(pi + 1, pi + 5).find((l) => l.w.filter((w) => w.t === "IP").length >= 2);
+    if (!hl) return { error: "Couldn't find the pitching table header in that PDF." };
+    const hdr = hl.w, hIdx = lines.indexOf(hl);
+    const hr = hdr.findIndex((w) => w.t === "HR");
+    if (hr < 0 || !hdr[hr + 1]) return { error: "The pitching table didn't look the way I expected." };
+    const split = (hdr[hr].x1 + hdr[hr + 1].x0) / 2;
+    const leftName = text(hdr.slice(0, hdr.findIndex((w) => w.t === "IP")));
+    const rightName = text(hdr.slice(hr + 1, hdr.findIndex((w, i) => i > hr && w.t === "IP")));
+    const row = /^(.*?)\s*(?:#\s?(\d+))?\s+(\d+\.\d)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$/;
+    const sides = { left: { name: leftName, pitchers: [] }, right: { name: rightName, pitchers: [] } };
+    const done = { left: false, right: false };
+    for (let i = hIdx + 1; i < lines.length; i++) {
+      const all = text(lines[i].w);
+      if (/^P-S\b|^BATTING\b/i.test(all)) break;
+      ["left", "right"].forEach((side) => {
+        if (done[side]) return;
+        const t = text(lines[i].w.filter((w) => (side === "left" ? w.x0 < split : w.x0 >= split)));
+        if (!t) return;
+        if (/^Totals\b/i.test(t)) { done[side] = true; return; }
+        const m = t.match(row);
+        if (m) sides[side].pitchers.push({ name: m[1].trim(), num: m[2] || null, ip: m[3], h: +m[4], r: +m[5], er: +m[6], bb: +m[7], so: +m[8] });
+      });
+    }
+    // ---- batting ----
+    const bi = lines.findIndex((l) => /^BATTING\b/i.test(text(l.w)));
+    if (bi >= 0) {
+      const bl = lines.slice(bi + 1, bi + 5).find((l) => l.w.filter((w) => w.t === "AB").length >= 2);
+      if (bl) {
+        const so = bl.w.findIndex((w) => w.t === "SO");
+        const bsplit = so >= 0 && bl.w[so + 1] ? (bl.w[so].x1 + bl.w[so + 1].x0) / 2 : split;
+        const brow = /^(.*?)\s*(?:#\s?(\d+)\s*)?(?:\(([^)]*?)\)?)?\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$/;
+        const st = { left: 0, right: 0 };   // 0 rows, 1 extras
+        sides.left.batting = []; sides.right.batting = []; sides.left.extras = ""; sides.right.extras = "";
+        for (let i = lines.indexOf(bl) + 1; i < lines.length; i++) {
+          if (/^PITCHING\b/i.test(text(lines[i].w))) break;
+          ["left", "right"].forEach((side) => {
+            const t = text(lines[i].w.filter((w) => (side === "left" ? w.x0 < bsplit : w.x0 >= bsplit)));
+            if (!t) return;
+            if (st[side] === 0) {
+              if (/^Totals\b/i.test(t)) { st[side] = 1; return; }
+              const m = t.match(brow);
+              if (m) sides[side].batting.push({ name: m[1].trim(), num: m[2] || null, pos: (m[3] || "").trim(), ab: +m[4], r: +m[5], h: +m[6], rbi: +m[7], bb: +m[8], so: +m[9] });
+            } else sides[side].extras += (sides[side].extras ? " " : "") + t;
+          });
+        }
+      }
+    }
+    // ---- pitch counts (P-S: Name pitches-strikes, BF: Name n) ----
+    const pe = { left: "", right: "" };
+    let after = false;
+    for (let i = hIdx + 1; i < lines.length; i++) {
+      const all = text(lines[i].w);
+      if (/^P-S\b/.test(all)) after = true;
+      if (!after) continue;
+      ["left", "right"].forEach((side) => { const t = text(lines[i].w.filter((w) => (side === "left" ? w.x0 < split : w.x0 >= split))); if (t) pe[side] += " " + t; });
+    }
+    ["left", "right"].forEach((side) => {
+      const ex = parseExtras(pe[side]);
+      sides[side].pitchers.forEach((p) => {
+        const k = findExtra(ex["P-S"], p.name);
+        if (k) { const m = String(k.v).match(/(\d+)-(\d+)/); if (m) { p.pitches = +m[1]; p.strikes = +m[2]; } }
+        const b = findExtra(ex.BF, p.name);
+        if (b) p.bf = +b.v || null;
+      });
+    });
+    // ---- line score: header "1 2 3 ... R H E", then away row, home row ----
+    let linescore = null;
+    const lh = lines.findIndex((l, i) => i < (bi < 0 ? lines.length : bi) && /(^|\s)R H E$/.test(text(l.w)) && /^1\b/.test(text(l.w)));
+    if (lh >= 0) {
+      const rowOf = (l) => { const t = text(l.w).split(" "); const nums = t.slice(1); if (nums.length < 4) return null; return { abbr: t[0], inn: nums.slice(0, -3), r: +nums[nums.length - 3], h: +nums[nums.length - 2], e: +nums[nums.length - 1] }; };
+      const a1 = lines[lh + 1] && rowOf(lines[lh + 1]), h1 = lines[lh + 2] && rowOf(lines[lh + 2]);
+      if (a1 && h1) linescore = { away: a1, home: h1 };
+    }
+    return { ...title, date, sides, linescore };
+  }
+  // "2B: Z Araujo, A Burr, TB: E Wild 2, Z Araujo 5, SB: ..." → { "2B": [{ name, v }], ... }
+  function parseExtras(t) {
+    const out = {};
+    const re = /(?:^|,\s*|\s)([A-Z0-9][A-Z0-9/%+-]{0,6}):\s*/g;
+    const marks = [];
+    let m;
+    while ((m = re.exec(t))) marks.push({ key: m[1], at: m.index, from: re.lastIndex });
+    marks.forEach((mk, i) => {
+      const body = t.slice(mk.from, i + 1 < marks.length ? marks[i + 1].at : t.length).trim().replace(/,\s*$/, "");
+      if (/^(LOB)$/.test(mk.key)) { out[mk.key] = [{ name: "", v: body }]; return; }
+      out[mk.key] = body.split(/\s*,\s*/).filter(Boolean).map((x) => { const q = x.match(/^(.*?)(?:\s+(\d+(?:-\d+)?))?$/); return { name: q[1].trim(), v: q[2] || "1" }; });
+    });
+    return out;
+  }
+  // box score names get truncated ("D Andri" / "D Andriani"): match on initial + the shorter last name as a prefix
+  function sameName(a, b) {
+    const pa = String(a).trim().split(/\s+/), pb = String(b).trim().split(/\s+/);
+    if (!pa[0] || !pb[0]) return false;
+    if (pa.length < 2 || pb.length < 2) return pa.join(" ").toLowerCase() === pb.join(" ").toLowerCase();
+    const [f1, l1] = [pa[0].toLowerCase(), pa.slice(1).join(" ").toLowerCase()], [f2, l2] = [pb[0].toLowerCase(), pb.slice(1).join(" ").toLowerCase()];
+    return f1 === f2 && (l1.startsWith(l2) || l2.startsWith(l1));
+  }
+  function findExtra(list, name) { return (list || []).find((x) => sameName(x.name, name)); }
+  // our hitters' lines for one game, with extra-base hits, steals and HBP folded in
+  function battingLines(side) {
+    const ex = parseExtras(side.extras || "");
+    const n = (k, nm) => { const x = findExtra(ex[k], nm); return x ? (+x.v || 1) : 0; };
+    return (side.batting || []).map((b) => ({ ...b, d2: n("2B", b.name), d3: n("3B", b.name), hr: n("HR", b.name), sb: n("SB", b.name), cs: n("CS", b.name), hbp: n("HBP", b.name), tb: n("TB", b.name) }));
+  }
+
+  // pdf.js gives text runs ({ str, x, w, y }); split them into words with x spread by character count
+  function splitRuns(runs) {
+    const out = [];
+    runs.forEach((r) => {
+      const str = String(r.str || "");
+      if (!str.trim()) return;
+      const per = str.length ? r.w / str.length : 0;
+      let i = 0;
+      str.split(/(\s+)/).forEach((part) => {
+        if (part && !/^\s+$/.test(part)) out.push({ t: part, x0: r.x + i * per, x1: r.x + (i + part.length) * per, y: r.y });
+        i += part.length;
+      });
+    });
+    return out;
+  }
+  // which side is us, and the result from our point of view
+  function boxForUs(box, teamName) {
+    const key = String(teamName || TEAM_NAME).split(/\s+/)[0].toLowerCase();
+    const isUs = (n) => String(n || "").toLowerCase().includes(key);
+    const weHome = isUs(box.home) && !isUs(box.away);
+    const side = isUs(box.sides.left.name) ? "left" : isUs(box.sides.right.name) ? "right" : (weHome ? "right" : "left");
+    return {
+      date: box.date, home: weHome, opponent: weHome ? box.away : box.home,
+      us: weHome ? box.homeScore : box.awayScore, them: weHome ? box.awayScore : box.homeScore,
+      pitchers: box.sides[side].pitchers,
+      batting: battingLines(box.sides[side]),
+      linescore: box.linescore, weHome,
+    };
+  }
+  // "Ryder Pier" / "R Pier" → "RP"
+  function initials(name) {
+    const w = String(name || "").toUpperCase().replace(/[^A-Z\s]/g, "").trim().split(/\s+/).filter(Boolean);
+    return w.length ? w[0][0] + (w.length > 1 ? w[w.length - 1][0] : "") : "";
+  }
+  // With a jersey number: number + first initial. Without one (this team's PDFs):
+  // both initials, from the stats import; failing that, a first initial only one kid has.
+  // Anyone else is a guest.
+  function matchPitcher(roster, show, p) {
+    const numOf = (pl) => { const m = String(pl.name).match(/(\d+)\s*$/); return (show && show[pl.id] && show[pl.id].Number) || (m ? m[1] : null); };
+    const ini = initials(p.name), first = (pl) => String(pl.name).trim()[0].toUpperCase();
+    const iniOf = (pl) => (show && show[pl.id] && show[pl.id].Ini) || "";
+    const guest = `guest:${ini.length > 1 ? ini.split("").join(". ") + "." : p.name}`;
+    let hits;
+    if (p.num) hits = roster.filter((pl) => String(numOf(pl)) === String(p.num) && (!ini || first(pl) === ini[0]));
+    else {
+      hits = roster.filter((pl) => iniOf(pl) && iniOf(pl) === ini);
+      if (!hits.length) hits = roster.filter((pl) => !iniOf(pl) && first(pl) === ini[0]);
+    }
+    return hits.length === 1 ? hits[0].id : guest;
+  }
+
+  /* pair export rows with roster players: first name (either way round, so
+     ALEX matches Alexander), jersey number breaks ties */
+  function matchStatsToRoster(roster, rows) {
+    const norm = (x) => String(x || "").toUpperCase().replace(/[^A-Z]/g, "");
+    const firstOf = (name) => norm(String(name).split(/[\s\-–#]+/)[0]);
+    const numOf = (name) => { const m = String(name).match(/(\d+)\s*$/); return m ? m[1] : null; };
+    const taken = new Set();
+    return rows.map((row) => {
+      const f = norm(row.first);
+      const cands = roster.filter((p) => {
+        if (taken.has(p.id)) return false;
+        const pf = firstOf(p.name);
+        return pf && f && (pf === f || (pf.length >= 3 && f.startsWith(pf)) || (f.length >= 3 && pf.startsWith(f)));
+      });
+      let pick = cands.length === 1 ? cands[0] : cands.find((p) => numOf(p.name) === String(row.number)) || null;
+      if (!pick && cands.length > 1) pick = cands.find((p) => firstOf(p.name) === f) || null;
+      if (pick) taken.add(pick.id);
+      return { row, playerId: pick ? pick.id : null };
+    });
+  }
+
+  const fmtTime = (t) => {
+    if (!t) return "";
+    const [h, m] = t.split(":").map(Number);
+    return `${((h + 11) % 12) + 1}:${pad2(m)}${h < 12 ? "a" : "p"}`;
+  };
+
+  const api = {
+    BENCH, INFIELD, OUTFIELD, POSITIONS, OUT_REASONS, DEFAULT_NAMES,
+    uid, todayISO, addDays, pretty, posKind,
+    makeGame, makeTeam, defaultDepth, normalizeTeam, normalizeGame,
+    canPlay, depthRank, isOut, available, posOf, benchIn, nameOf,
+    enforceUnique, enforceUniqueGame, setPosIn, copyInning, copyForward, addInningCopy, dropInning,
+    fillInning, autoRotate, addInning, candidates, nextUp, coverSpot, setOutIn, bringInTo,
+    inningAudit, gameStatus, seasonBenchSeed, resultOf, record, moveInList, lineupText, orderedRoster,
+    parseICS, classifyEvent, planImport, fmtTime, parseCSV, parseGcStats, matchStatsToRoster, SHOW_COLS, PITCH_COLS, insights, gameForInsights, seasonOf, kindOf, allResults, seasonLabels, sumBatting, sumPitching, parseBoxScore, boxForUs, LEAGUE_LIMIT, initials, formerPlayers, everyone, hasLeft, playerName, leaveTeam, rejoinTeam, matchPitcher, splitRuns, parseExtras, battingLines,
+  };
+  root.CRU = api;
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+})(typeof self !== "undefined" ? self : globalThis);
