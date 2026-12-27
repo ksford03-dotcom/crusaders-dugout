@@ -18,7 +18,7 @@
   /* ============================================================ */
   /*  Arms                                                         */
   /* ============================================================ */
-  function ArmsTab({ team, games, ordered, stats, arms, setArms, setTab, setSheet, canEdit }) {
+  function ArmsTab({ team, games, ordered, stats, arms, setArms, setTab, setSheet, setGame, setActive, canEdit }) {
     const [view, setView] = useState("today");
     const [date, setDate] = useState(C.todayISO());
     const results = useMemo(() => C.allResults(games, stats), [games, stats]);
@@ -29,10 +29,10 @@
       return L;
     }, [team, totals]);
     const nm = (id) => C.playerName(team, stats, id).replace(/\s*[-#]\s*\d+\s*$/, "").trim().toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
-    const p = { team, games, ordered, stats, arms, setArms, setTab, setSheet, canEdit, results, totals, ids, nm, date, setDate };
+    const p = { team, games, ordered, stats, arms, setArms, setTab, setSheet, setGame, setActive, canEdit, results, totals, ids, nm, date, setDate };
     return html`<div className="season arms">
-      <div className="seg" style=${{ marginBottom: 10 }}>${[["today", "Who can pitch"], ["plan", "Weekend plan"]].map(([v, l]) => html`<button key=${v} className=${"segb" + (view === v ? " on" : "")} style=${{ flex: 1 }} onClick=${() => setView(v)}>${l}</button>`)}</div>
-      ${view === "today" ? html`<${Today} ...${p} />` : html`<${Weekend} ...${p} />`}
+      <div className="seg" style=${{ marginBottom: 10 }}>${[["today", "Who can pitch"], ["plan", "Pitching plan"]].map(([v, l]) => html`<button key=${v} className=${"segb" + (view === v ? " on" : "")} style=${{ flex: 1 }} onClick=${() => setView(v)}>${l}</button>`)}</div>
+      ${view === "today" ? html`<${Today} ...${p} />` : html`<${PitchingPlan} ...${p} />`}
     </div>`;
   }
 
@@ -85,32 +85,39 @@
     </div>`;
   }
 
-  function Weekend({ team, games, ordered, arms, setArms, setTab, setSheet, canEdit, results, totals, ids, nm }) {
-    const today = C.todayISO(), slots = arms.plan.slots, mode = arms.plan.mode;
+  /* Pitchers come from each game's P spots (the Plan tab) and changes here go straight back to them. */
+  function PitchingPlan({ team, games, ordered, arms, setArms, setTab, setSheet, setGame, setActive, canEdit, results, totals, ids, nm }) {
+    const today = C.todayISO(), mode = arms.plan.mode;
     const at = Object.fromEntries((ordered || games).map((g, i) => [g.id, i]));
     const key = (g) => g.date + (g.time || "~") + String(at[g.id]).padStart(4, "0");
     const upcoming = games.filter((g) => g.status !== "final" && g.date >= today).sort((a, b) => (key(a) < key(b) ? -1 : 1));
     const sets = W.gameSets(upcoming);
+    const chart = ids.filter((id) => C.canPlay(team, id, "P"));
+    const slots = Object.fromEntries(upcoming.map((g) => [g.id, C.stintsOf(team, g).map((s) => ({ ...s, lock: W.isLocked(arms, g.id, s.pid) }))]));
     const [pick, setPick] = useState(null);
     const cur = sets.find((L) => L.some((g) => g.id === pick)) || sets[0];
     const rt = useMemo(() => W.rates(results, ids), [results, ids]);
     const setName = (L) => { const a = L[0].date, z = L[L.length - 1].date; return a === z ? dmd(a) : `${dmd(a)} – ${dmd(z)}`; };
     if (!cur) return html`<div className="panel" style=${{ textAlign: "center", padding: 18 }}>
       <b style=${{ fontSize: 16 }}>No upcoming games on the schedule</b>
-      <div className="dim small" style=${{ margin: "6px 0 12px", lineHeight: 1.45 }}>Once your games are on the Schedule tab, they show up here by weekend, ready for pitchers.</div>
+      <div className="dim small" style=${{ margin: "6px 0 12px", lineHeight: 1.45 }}>Once your games are on the Schedule tab, they show up here, ready for pitchers.</div>
       <button className="chip blue" style=${{ padding: 11 }} onClick=${() => setTab("sched")}>Go to Schedule</button>
     </div>`;
-    const all = upcoming.map((g) => ({ id: g.id, date: g.date, inn: g.innings || 4, slots: slots[g.id] || [] }));   // every planned game, so rest carries across weeks
+    const all = upcoming.map((g) => ({ id: g.id, date: g.date, inn: g.innings, out: g.out, slots: slots[g.id] }));   // every planned game, so rest carries across weeks
     const allIssues = W.checkPlan(all, { rates: rt.by, totals, arms });
     const plan = cur.map((g) => ({ g, i: all.findIndex((x) => x.id === g.id) })).map((x) => ({ ...x, slots: all[x.i].slots, inn: all[x.i].inn }));
     const bad = (x, si) => allIssues[x.i + ":" + si];
-    const saveSlots = (m, md2) => setArms((a) => { const live = {}; upcoming.forEach((g) => { const s = m[g.id] || a.plan.slots[g.id]; if (s && s.length) live[g.id] = s; }); return { ...a, plan: { mode: md2 || a.plan.mode, slots: live } }; });
-    const setSlots = (gid, fn) => setArms((a) => ({ ...a, plan: { ...a.plan, slots: { ...a.plan.slots, [gid]: fn(a.plan.slots[gid] || []) } } }));
+    const setMode = (v) => setArms((a) => ({ ...a, plan: { ...a.plan, mode: v } }));
+    const lock = (gid, pid, on) => setArms((a) => W.setLock(a, gid, pid, on));
+    const setLine = (g, line) => setGame(g.id, (gm) => C.setPitchers(team, gm, line));
+    const setSlots = (g, L) => setLine(g, W.lineOf(L, g.innings));
     const run = () => {
       const before = upcoming.filter((g) => g.date < cur[0].date);
       const ctx = { rates: rt.by, arms, totals: W.withPlanned(totals, before, slots, rt.by) };
-      const out = W.suggest(plan.map((x) => ({ id: x.g.id, date: x.g.date, inn: x.inn, slots: x.slots.filter((s) => s.lock) })), ids, ctx, mode);
-      saveSlots(Object.fromEntries(out.map((g) => [g.id, g.slots])));
+      const kept = plan.map((x) => x.slots.filter((s) => s.lock));
+      const out = W.suggest(plan.map((x, i) => ({ id: x.g.id, date: x.g.date, inn: x.inn, out: x.g.out, slots: kept[i] })), chart, ctx, mode);
+      setArms((a) => { const locks = {}; upcoming.forEach((g) => { const i = plan.findIndex((x) => x.g.id === g.id), L = i < 0 ? a.plan.locks[g.id] : kept[i].map((s) => ({ pid: s.pid })); if (L && L.length) locks[g.id] = L; }); return { ...a, plan: { ...a.plan, locks } }; });   // drops locks for finished games and kids no longer pitching
+      out.forEach((o, i) => setLine(plan[i].g, W.arrange(kept[i], o.slots.slice(kept[i].length), plan[i].inn)));
     };
     const filled = plan.some((x) => x.slots.length), short = plan.reduce((s, x) => s + Math.max(0, x.inn - x.slots.reduce((t, y) => t + y.inn, 0)), 0);
     const nBad = plan.reduce((s, x) => s + x.slots.filter((y, si) => bad(x, si)).length, 0), used = new Set(plan.flatMap((x) => x.slots.map((s) => s.pid)));
@@ -118,34 +125,42 @@
       ${sets.length > 1 ? html`<div className="armsets">${sets.map((L) => html`<button key=${L[0].id} className=${"chip sm" + (L === cur ? " on" : "")} onClick=${() => setPick(L[0].id)}>${setName(L)}</button>`)}</div>` : null}
       <div className="row" style=${{ alignItems: "baseline", marginBottom: 8 }}><b className="grow" style=${{ fontSize: 17 }}>${setName(cur)}</b><span className="dim small">${cur.length} game${cur.length === 1 ? "" : "s"} from the schedule</span></div>
       ${canEdit ? html`<div>
-        ${cur[0].date !== cur[cur.length - 1].date ? html`<div className="seg" style=${{ marginBottom: 8 }}>${[["even", "Spread them out"], ["last", "Save for last day"]].map(([v, l]) => html`<button key=${v} className=${"segb" + (mode === v ? " on" : "")} style=${{ flex: 1 }} onClick=${() => saveSlots({}, v)}>${l}</button>`)}</div>` : null}
+        ${cur[0].date !== cur[cur.length - 1].date ? html`<div className="seg" style=${{ marginBottom: 8 }}>${[["even", "Spread them out"], ["last", "Save for last day"]].map(([v, l]) => html`<button key=${v} className=${"segb" + (mode === v ? " on" : "")} style=${{ flex: 1 }} onClick=${() => setMode(v)}>${l}</button>`)}</div>` : null}
         <button className="chip blue" style=${{ width: "100%", padding: 11 }} onClick=${run}>${filled ? "Suggest again" : "Suggest pitchers"}</button>
         ${plan.some((x) => x.slots.some((s) => s.lock)) ? html`<div className="dim small" style=${{ marginTop: 6 }}>🔒 picks stay put when you suggest again.</div>` : null}
       </div>` : null}
       ${filled && short ? html`<div className="armwarn"><b>${short} inning${short === 1 ? "" : "s"} not covered.</b> There aren't enough rested arms for this many innings. Bring up another pitcher on the Depth tab, or plan fewer innings.</div>` : null}
       ${nBad ? html`<div className="armwarn"><b>${nBad} pick${nBad === 1 ? " breaks" : "s break"} the rest rules.</b> See the notes below.</div>` : null}
-      ${plan.map((x) => { const g = x.g, have = x.slots.reduce((t, s) => t + s.inn, 0); return html`<div key=${g.id} className="panel armgame">
+      ${plan.map((x) => { const g = x.g, have = x.slots.reduce((t, s) => t + s.inn, 0), full = have >= x.inn;
+        const inGame = (id) => x.slots.some((s) => s.pid === id), canGo = chart.filter((id) => !C.isOut(g, id));
+        const spare = (si) => { const o = x.slots.map((s, j) => j); return [...o.slice(si + 1), ...o.slice(0, si).reverse()].find((j) => x.slots[j].inn > 1); };   // who can give up an inning
+        const grow = (si) => { const j = full ? spare(si) : -1; setSlots(g, x.slots.map((s, k) => ({ ...s, inn: s.inn + (k === si ? 1 : k === j ? -1 : 0) }))); lock(g.id, x.slots[si].pid, true); };
+        const giver = spare(x.slots.length), next = canGo.find((id) => !used.has(id)) || canGo.find((id) => !inGame(id));
+        const addArm = () => { setSlots(g, [...x.slots.map((s, k) => ({ ...s, inn: s.inn - (full && k === giver ? 1 : 0) })), { pid: next, inn: 1 }]); lock(g.id, next, true); };
+        const swap = (was, id) => { setLine(g, C.pitchersOf(team, g).map((q) => (q === was ? id : q === id ? was : q))); if (!inGame(id)) lock(g.id, was, false); lock(g.id, id, true); };
+        const span = (s) => (s.inn > 1 ? `${s.at + 1}–${s.at + s.inn}` : String(s.at + 1));
+        return html`<div key=${g.id} className="panel armgame">
         <div className="row"><div className="grow" style=${{ minWidth: 0 }}><b>${g.opponent ? (g.home === false ? "@ " : "vs ") + g.opponent : "No opponent yet"}</b><div className="dim small">${dmd(g.date)}${g.time ? " " + C.fmtTime(g.time) : ""} · ${x.inn} innings</div></div>
           ${canEdit ? html`<button className="chip sm" onClick=${() => setSheet({ editGame: g.id })}>Edit game</button>` : null}</div>
-        ${x.slots.map((s, si) => { const r = rt.by[s.pid], rule = W.ruleFor(arms, s.pid), est = r ? W.estimate(r, s.inn) : 0, why = bad(x, si);
-          const edit = (o) => setSlots(g.id, (L) => L.map((y, j) => (j === si ? { ...y, lock: true, ...o } : y)));
+        ${x.slots.map((s, si) => { const r = rt.by[s.pid], rule = W.ruleFor(arms, s.pid), est = r ? W.estimate(r, s.inn) : 0, why = bad(x, si), list = canGo.includes(s.pid) ? canGo : [s.pid, ...canGo];
           return html`<div key=${si} className=${"armslot" + (why ? " bad" : "")}>
             <div className="row" style=${{ gap: 5 }}>
-              <span className="dim small" style=${{ width: 34, flex: "none" }}>${si === 0 ? "Start" : "Then"}</span>
-              ${canEdit ? html`<select value=${s.pid} aria-label="Pitcher" onChange=${(e) => edit({ pid: e.target.value })} style=${{ flex: 1, minWidth: 0 }}>${(ids.includes(s.pid) ? ids : [s.pid, ...ids]).map((id) => html`<option key=${id} value=${id}>${nm(id)}</option>`)}</select>
-              <button className="chip sm" aria-label="Fewer innings" disabled=${s.inn <= 1} onClick=${() => edit({ inn: s.inn - 1 })}>−</button><b style=${{ width: 12, textAlign: "center" }}>${s.inn}</b><button className="chip sm" aria-label="More innings" disabled=${s.inn >= 4} onClick=${() => edit({ inn: s.inn + 1 })}>+</button>
-              <button className=${"chip sm" + (s.lock ? " on" : "")} aria-label=${s.lock ? "Unlock" : "Lock"} onClick=${() => setSlots(g.id, (L) => L.map((y, j) => (j === si ? { ...y, lock: !y.lock } : y)))}>${s.lock ? "🔒" : "🔓"}</button>
-              <button className="xb" aria-label="Remove" onClick=${() => setSlots(g.id, (L) => L.filter((y, j) => j !== si))}>✕</button>`
+              <span className="dim small" style=${{ width: 44, flex: "none" }} aria-label=${"Innings " + span(s)}>Inn ${span(s)}</span>
+              ${canEdit ? html`<select value=${s.pid} aria-label="Pitcher" onChange=${(e) => swap(s.pid, e.target.value)} style=${{ flex: 1, minWidth: 0 }}>${list.map((id) => html`<option key=${id} value=${id}>${nm(id)}</option>`)}</select>
+              <button className="chip sm" aria-label="Fewer innings" disabled=${s.inn <= 1} onClick=${() => { setSlots(g, x.slots.map((y, j) => (j === si ? { ...y, inn: y.inn - 1 } : y))); lock(g.id, s.pid, true); }}>−</button><b style=${{ width: 12, textAlign: "center" }}>${s.inn}</b><button className="chip sm" aria-label="More innings" disabled=${s.inn >= x.inn || (full && spare(si) == null)} onClick=${() => grow(si)}>+</button>
+              <button className=${"chip sm" + (s.lock ? " on" : "")} aria-label=${s.lock ? "Unlock" : "Lock"} onClick=${() => lock(g.id, s.pid, !s.lock)}>${s.lock ? "🔒" : "🔓"}</button>
+              <button className="xb" aria-label="Remove" onClick=${() => { setSlots(g, x.slots.filter((y, j) => j !== si)); lock(g.id, s.pid, false); }}>✕</button>`
               : html`<b className="grow">${nm(s.pid)}</b><span>${s.inn} inn</span>`}
             </div>
             <div className="small dim armest">About ${est} pitches. <b>Pull him at ${W.stopAt(est, rule)}.</b>${r && r.inn < 3 ? " Hardly pitched yet, so this is a guess." : ""}</div>
             ${why ? html`<div className="small armbad">⚠ ${why.map((t) => t.replace(/\d{4}-\d\d-\d\d/, (d) => dmd(d))).join("; ")}</div>` : null}
           </div>`; })}
-        ${x.slots.length || canEdit ? html`<div className="row" style=${{ marginTop: 6 }}><span className=${"small grow " + (have === x.inn ? "okay" : "warn")}>${have === x.inn ? "✓ All innings covered" : have < x.inn ? `${x.inn - have} inning${x.inn - have === 1 ? "" : "s"} open` : `${have - x.inn} more than needed`}</span>
-          ${canEdit && ids.length ? html`<button className="chip sm" onClick=${() => setSlots(g.id, (L) => [...L, { pid: ids.find((id) => !used.has(id)) || ids[0], inn: 1, lock: true }])}>+ Pitcher</button>` : null}</div>` : html`<div className="dim small" style=${{ marginTop: 6 }}>No pitchers planned yet.</div>`}
+        ${x.slots.length || canEdit ? html`<div className="row" style=${{ marginTop: 6 }}><span className=${"small grow " + (have === x.inn ? "okay" : "warn")}>${have === x.inn ? "✓ All innings covered" : `${x.inn - have} inning${x.inn - have === 1 ? "" : "s"} open`}</span>
+          ${canEdit && x.slots.length ? html`<button className="chip sm" onClick=${() => { setActive(g.id); setTab("plan"); }}>Plan tab ›</button>` : null}
+          ${canEdit && next ? html`<button className="chip sm" disabled=${full && giver == null} onClick=${addArm}>+ Pitcher</button>` : null}</div>` : html`<div className="dim small" style=${{ marginTop: 6 }}>No pitchers planned yet.</div>`}
       </div>`; })}
-      ${filled ? html`<div className="sec-t">In reserve</div><div>${ids.filter((id) => !used.has(id)).map(nm).join(", ") || html`<span className="dim">Nobody. Every pitcher has a job.</span>`}</div>` : null}
-      <div className="dim small" style=${{ marginTop: 10, lineHeight: 1.45 }}>Dates, opponents and innings come from the Schedule tab. Each kid gets one game, and the steadiest arm starts because the first inning matters most. Picks use runs allowed and pitches per inning; kids who've hardly pitched are treated as about average. It's a starting point, not a forecast.</div>
+      ${filled ? html`<div className="sec-t">In reserve</div><div>${chart.filter((id) => !used.has(id)).map(nm).join(", ") || html`<span className="dim">Nobody. Every pitcher has a job.</span>`}</div>` : null}
+      <div className="dim small" style=${{ marginTop: 10, lineHeight: 1.45 }}>Dates, opponents and innings come from the Schedule tab. Pitchers are the same ones on each game's Plan tab, so a change in either place shows in both. Each kid gets one game, and the steadiest arm starts because the first inning matters most. Picks use runs allowed and pitches per inning; kids who've hardly pitched are treated as about average. It's a starting point, not a forecast.</div>
     </div>`;
   }
 

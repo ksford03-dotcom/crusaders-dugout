@@ -1,4 +1,4 @@
-/* Dugout Manager — pitching workload, rest and weekend planning. Pure functions, no screens.
+/* Dugout Manager — pitching workload, rest and the pitching plan. Pure functions, no screens.
    Limits are MLB / USA Baseball "Pitch Smart": ages 9-10, and the ages 7-8 numbers as the tighter option.
    https://www.mlb.com/pitch-smart/pitching-guidelines */
 (function (root) {
@@ -15,11 +15,30 @@
   const ruleFor = (arms, id) => ((arms && arms.tight) || {})[id] ? RULES.tight : RULES.std;
   const restFor = (n, rule) => (n > 0 ? rule.rest.find(([hi]) => n <= hi)[1] : 0);
 
-  // stored per team: who uses the tighter limit, and the pitchers planned for each scheduled game
+  // stored per team: who uses the tighter limit, and which picks are locked. The pitchers themselves
+  // live in each game's plan (the P spots), so the Plan and Arms tabs can't disagree.
   function normalizeArms(a) {
-    const o = a && typeof a === "object" ? a : {}, p = o.plan && typeof o.plan === "object" ? o.plan : {}, slots = {};
-    Object.keys(p.slots && typeof p.slots === "object" ? p.slots : {}).forEach((gid) => { if (Array.isArray(p.slots[gid])) slots[gid] = p.slots[gid].filter((s) => s && s.pid && s.inn > 0); });
-    return { tight: o.tight && typeof o.tight === "object" ? o.tight : {}, plan: { mode: p.mode === "last" ? "last" : "even", slots } };
+    const o = a && typeof a === "object" ? a : {}, p = o.plan && typeof o.plan === "object" ? o.plan : {}, locks = {};
+    Object.keys(p.locks && typeof p.locks === "object" ? p.locks : {}).forEach((gid) => { if (Array.isArray(p.locks[gid])) locks[gid] = p.locks[gid].filter((s) => s && s.pid).map((s) => ({ pid: s.pid })); });
+    return { tight: o.tight && typeof o.tight === "object" ? o.tight : {}, plan: { mode: p.mode === "last" ? "last" : "even", locks } };
+  }
+  const isLocked = (arms, gid, pid) => (arms.plan.locks[gid] || []).some((s) => s.pid === pid);
+  function setLock(arms, gid, pid, on) {
+    const L = (arms.plan.locks[gid] || []).filter((s) => s.pid !== pid);
+    return { ...arms, plan: { ...arms.plan, locks: { ...arms.plan.locks, [gid]: on ? [...L, { pid }] : L } } };
+  }
+  // stints back to one pitcher per inning, in order from the first
+  const lineOf = (slots, n) => { const L = slots.flatMap((s) => Array(s.inn).fill(s.pid)).slice(0, n); while (L.length < n) L.push(null); return L; };
+  // locked pitchers keep their innings; the others fill the rest, unbroken when there's an order that allows it
+  function arrange(locked, others, n) {
+    const base = Array(n).fill(null); locked.forEach((s) => { for (let i = s.at; i < s.at + s.inn && i < n; i++) base[i] = s.pid; });
+    const perms = (a) => (a.length < 2 ? [a] : a.flatMap((x, i) => perms([...a.slice(0, i), ...a.slice(i + 1)]).map((r) => [x, ...r])));
+    let best = null, bc = Infinity;
+    (others.length > 5 ? [others] : perms(others)).forEach((o) => {
+      const q = o.flatMap((s) => Array(s.inn).fill(s.pid)), L = base.map((x) => x || q.shift() || null);
+      const c = L.filter((x, i) => x && x !== L[i - 1]).length; if (c < bc) { bc = c; best = L; }
+    });
+    return best;
   }
 
   /* pitches per kid per day, straight from the box scores */
@@ -33,7 +52,7 @@
     }));
     return by;
   }
-  // real counts plus the estimates for games already planned, so a weekend respects Thursday's plan
+  // real counts plus the estimates for games already planned, so Saturday respects Thursday's plan
   function withPlanned(totals, games, slots, rt) {
     const out = {}; Object.keys(totals).forEach((id) => { out[id] = { ...totals[id] }; });
     games.forEach((g) => (slots[g.id] || []).forEach((s) => { if (!rt[s.pid]) return;
@@ -114,9 +133,11 @@
       L.forEach((u, k) => {
         const st = status(id, u.d, ctx.totals, ctx.arms);
         if (st.state === "rest") put(u.gi, u.si, st.third ? "would be his third day in a row" : `resting until ${st.free}`);
-        if (u.n > rule.max) put(u.gi, u.si, `about ${u.n} pitches, over his ${rule.max} limit`);
+        const n = L.slice(0, k + 1).filter((v) => v.gi === u.gi).reduce((s, v) => s + v.n, 0);   // two stints in a game add up
+        if (n > rule.max) put(u.gi, u.si, `about ${n} pitches, over his ${rule.max} limit`);
         L.slice(0, k).forEach((v) => {
-          if (v.d === u.d) put(u.gi, u.si, "already pitching that day");
+          if (v.gi === u.gi) put(u.gi, u.si, "comes back to pitch after leaving the mound, which most leagues don't allow");
+          else if (v.d === u.d) put(u.gi, u.si, "already pitching that day");
           else { const need = restFor(v.n, rule); if (add(v.d, need + 1) > u.d) put(u.gi, u.si, `needs ${need} day${need === 1 ? "" : "s"} off after his earlier game`); }
         });
       });
@@ -124,7 +145,7 @@
     return issues;
   }
 
-  /* Fill a weekend. Each kid pitches in one game, 1-3 innings, inside his limit and rest.
+  /* Fill a set of games. Each kid pitches in one game, 1-3 innings, inside his limit and rest.
      mode "even" spreads the good arms out; "last" saves them for the final day. */
   function suggest(games, ids, ctx, mode) {
     const lastDay = games.reduce((m, g) => (g.date > m ? g.date : m), "");
@@ -134,7 +155,7 @@
     const free = ids.filter((id) => !taken.has(id));
     const opts = free.map((id) => {
       const rule = ruleFor(ctx.arms, id), o = [null];
-      games.forEach((g, gi) => { if (!need[gi]) return; if (status(id, g.date, ctx.totals, ctx.arms).state !== "ready") return;
+      games.forEach((g, gi) => { if (!need[gi] || (g.out && g.out[id])) return; if (status(id, g.date, ctx.totals, ctx.arms).state !== "ready") return;
         for (let inn = 1; inn <= 3; inn++) if (estimate(ctx.rates[id], inn) <= rule.max) o.push([gi, inn]); });
       return o;
     });
@@ -167,7 +188,7 @@
     });
   }
 
-  const api = { RULES, YEAR_INNINGS, add, ruleFor, restFor, normalizeArms, dayTotals, withPlanned, gameSets, status, history, rates, estimate, stopAt, checkPlan, suggest };
+  const api = { RULES, YEAR_INNINGS, add, ruleFor, restFor, normalizeArms, isLocked, setLock, lineOf, arrange, dayTotals, withPlanned, gameSets, status, history, rates, estimate, stopAt, checkPlan, suggest };
   root.CRU_ARMS = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

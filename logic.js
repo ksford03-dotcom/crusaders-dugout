@@ -229,23 +229,25 @@
   /* ------------------------------------------------------------ */
   /*  Auto-fill: fair bench, depth-ordered field                   */
   /* ------------------------------------------------------------ */
+  // a pitcher already set for the inning stays on the mound; everyone else is filled in around him
   function fillInning(team, gm, inn, seed) {
     const list = available(team, gm);
     const plan = clonePlan(gm.plan);
+    const arm = list.find((p) => (plan[p.id] || [])[inn] === "P" && canPlay(team, p.id, "P"));
     const prior = {};
     list.forEach((p) => {
       prior[p.id] = (seed && seed[p.id]) || 0;
       for (let i = 0; i < inn; i++) if ((plan[p.id] || [])[i] === BENCH) prior[p.id] += 1;
     });
     const benchNeeded = Math.max(0, list.length - POSITIONS.length);
-    const byBench = [...list].sort((a, b) => prior[b.id] - prior[a.id]);
+    const byBench = list.filter((p) => p !== arm).sort((a, b) => prior[b.id] - prior[a.id]);
     const sitters = byBench.slice(byBench.length - benchNeeded).map((p) => p.id);
     const fielders = list.filter((p) => !sitters.includes(p.id));
 
-    const order = [...POSITIONS].sort(
+    const order = POSITIONS.filter((q) => !(arm && q === "P")).sort(
       (a, b) => fielders.filter((p) => canPlay(team, p.id, a)).length - fielders.filter((p) => canPlay(team, p.id, b)).length
     );
-    const used = new Set();
+    const used = new Set(arm ? [arm.id] : []);
     order.forEach((pos) => {
       const timesHere = (p) => { let n = 0; for (let i = 0; i < inn; i++) if ((plan[p.id] || [])[i] === pos) n += 1; return n; };
       const pick = fielders
@@ -254,15 +256,60 @@
       if (pick) { used.add(pick.id); if (!plan[pick.id]) plan[pick.id] = []; plan[pick.id][inn] = pos; }
     });
     list.forEach((p) => { if (!used.has(p.id)) { if (!plan[p.id]) plan[p.id] = []; plan[p.id][inn] = BENCH; } });
-    return { ...gm, plan };
+    // a spot left open: shuffle a few kids over if that fills it
+    let next = { ...gm, plan };
+    const gaps = (g) => inningAudit(team, g, inn).empty;
+    if (list.length >= POSITIONS.length) gaps(next).forEach((pos) => { const t = coverSpot(team, next, inn, pos, arm ? [arm.id] : []).gm; if (gaps(t).length < gaps(next).length) next = t; });
+    return next;
   }
   function autoRotate(team, gm, seed) {
+    const arms = pitchersOf(team, gm);
     let next = { ...gm, plan: {} };
     team.roster.forEach((p) => (next.plan[p.id] = []));
+    arms.forEach((id, i) => { if (id) next.plan[id][i] = "P"; });
     for (let i = 0; i < gm.innings; i++) next = fillInning(team, next, i, seed);
     return enforceUniqueGame(team, next);
   }
   const addInning = (team, gm) => fillInning(team, { ...gm, innings: gm.innings + 1 }, gm.innings);
+
+  /* ------------------------------------------------------------ */
+  /*  Pitchers: the plan's P spots are the one pitching plan.      */
+  /*  The Arms tab reads and writes them here.                     */
+  /* ------------------------------------------------------------ */
+  // who's at P each inning, null where it's open
+  function pitchersOf(team, gm) {
+    const here = available(team, gm);
+    return [...Array(gm.innings).keys()].map((i) => { const p = here.find((x) => posOf(gm, x.id, i) === "P"); return p ? p.id : null; });
+  }
+  // the same thing as stints: { pid, inn: how many innings, at: first inning }
+  function stintsOf(team, gm) {
+    const out = []; let prev = null;
+    pitchersOf(team, gm).forEach((pid, i) => { if (pid) { if (pid === prev) out[out.length - 1].inn++; else out.push({ pid, inn: 1, at: i }); } prev = pid; });
+    return out;
+  }
+  /* put these pitchers in, inning by inning. The old pitcher takes the new one's spot when he can
+     play it; otherwise the next guy up covers. Innings whose pitcher doesn't change are left alone. */
+  function setPitchers(team, gm, list) {
+    let next = { ...gm, plan: clonePlan(gm.plan) };
+    const now = pitchersOf(team, gm), holes = (g, i) => inningAudit(team, g, i).empty.length;
+    for (let i = 0; i < gm.innings; i++) {
+      const want = list[i] && available(team, gm).some((p) => p.id === list[i]) ? list[i] : null, old = now[i];
+      if (want === old) continue;
+      const put = (g, id, pos) => { const plan = clonePlan(g.plan); if (!plan[id]) plan[id] = []; plan[id][i] = pos; return { ...g, plan }; };
+      const blank = !available(team, gm).some((p) => p.id !== old && posOf(next, p.id, i));   // nobody else placed yet
+      const from = want ? posOf(next, want, i) : "";
+      const fielding = from && from !== BENCH;
+      if (want && old && fielding && !canPlay(team, old, from)) {
+        const plain = put(put(next, want, "P"), old, from);
+        const covered = coverSpot(team, put(put(next, want, "P"), old, BENCH), i, from, [want]).gm;
+        next = holes(covered, i) > holes(plain, i) ? plain : covered;
+        continue;
+      }
+      if (old) next = put(next, old, want && fielding ? from : blank ? "" : BENCH);
+      if (want) { next = put(next, want, "P"); if (!old && fielding) next = coverSpot(team, next, i, from, [want]).gm; }
+    }
+    return enforceUniqueGame(team, next);
+  }
 
   /* ------------------------------------------------------------ */
   /*  Next guy up                                                  */
@@ -977,7 +1024,7 @@
     makeGame, makeTeam, defaultDepth, normalizeTeam, normalizeGame,
     canPlay, depthRank, isOut, available, posOf, benchIn, nameOf,
     enforceUnique, enforceUniqueGame, setPosIn, copyInning, copyForward, addInningCopy, dropInning,
-    fillInning, autoRotate, addInning, candidates, nextUp, coverSpot, setOutIn, bringInTo,
+    fillInning, autoRotate, pitchersOf, stintsOf, setPitchers, addInning, candidates, nextUp, coverSpot, setOutIn, bringInTo,
     inningAudit, gameStatus, seasonBenchSeed, resultOf, record, moveInList, lineupText, orderedRoster,
     parseICS, classifyEvent, planImport, fmtTime, parseCSV, parseGcStats, matchStatsToRoster, SHOW_COLS, PITCH_COLS, insights, gameForInsights, seasonOf, kindOf, allResults, seasonLabels, sumBatting, sumPitching, parseBoxScore, boxForUs, LEAGUE_LIMIT, initials, formerPlayers, everyone, hasLeft, playerName, leaveTeam, rejoinTeam, matchPitcher, splitRuns, parseExtras, battingLines,
   };

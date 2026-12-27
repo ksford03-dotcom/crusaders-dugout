@@ -50,7 +50,7 @@
     const [stats, setStatsRaw] = useState((cached && cached.stats) || { seasons: [] });
     const statsRef = useRef({ seasons: [] });
     statsRef.current = stats;
-    const [arms, setArmsRaw] = useState(W.normalizeArms(cached && cached.arms));   // pitching limits + weekend plan
+    const [arms, setArmsRaw] = useState(W.normalizeArms(cached && cached.arms));   // pitching limits + locked picks
     const armsRef = useRef(null);
     armsRef.current = arms;
     const [lastSync, setLastSync] = useState(null);
@@ -423,7 +423,10 @@
     }));
 
 
-    const ctx = { arms: S.arms, setArms, setTab, tab, saveNotes: N.saveNotes, S, A, team, games, ordered, g, canEdit, setGame, setTeam, setActive, addGame, removeGame, moveGame, say, setSheet, view, setView, ratings: {}, setRatings, stats: S.stats || { seasons: [] }, setStats, notes: N.notes, setNote: N.setNote, notesOn: N.notesOn };
+    // a pitcher put in by hand stays put when the Arms tab suggests again
+    const lockArm = (gid, pid, pos) => { if (pos === "P" && canEdit) S.setArms((a) => W.setLock(a, gid, pid, true)); };
+
+    const ctx = { arms: S.arms, setArms, lockArm, setTab, tab, saveNotes: N.saveNotes, S, A, team, games, ordered, g, canEdit, setGame, setTeam, setActive, addGame, removeGame, moveGame, say, setSheet, view, setView, ratings: {}, setRatings, stats: S.stats || { seasons: [] }, setStats, notes: N.notes, setNote: N.setNote, notesOn: N.notesOn };
 
     /* ---- screens that replace the app ---- */
     let body;
@@ -527,7 +530,7 @@
     const audit = C.inningAudit(team, g, inn);
     const nameAt = (pos) => here.find((p) => C.posOf(g, p.id, inn) === pos);
 
-    const place = (pid, pos) => setGame(g.id, (gm) => C.setPosIn(team, gm, pid, inn, pos, carry));
+    const place = (pid, pos) => { setGame(g.id, (gm) => C.setPosIn(team, gm, pid, inn, pos, carry)); ctx.lockArm(g.id, pid, pos); };
     const onDrop = (from, to) => {
       const [fk, fv] = from.split(":"); const [tk, tv] = to.split(":");
       if (fk !== "player") return;
@@ -684,7 +687,7 @@
         })}
       </div>
       <div className="auditline">${audits.map((a, i) => html`<span key=${i} className=${a.ok ? "okay" : "warn"}>${i + 1}${a.ok ? " ✓" : a.empty.length ? " open " + a.empty.join(" ") : a.unset.length ? " unset" : a.dupes.length ? " dup" : " chart"}</span>`)}</div>
-      ${cell && html`<${WherePicker} ...${ctx} inn=${cell.inn} pid=${cell.pid} onPick=${(pos) => { setGame(g.id, (gm) => C.setPosIn(team, gm, cell.pid, cell.inn, pos, false)); setCell(null); }} onClose=${() => setCell(null)} />`}
+      ${cell && html`<${WherePicker} ...${ctx} inn=${cell.inn} pid=${cell.pid} onPick=${(pos) => { setGame(g.id, (gm) => C.setPosIn(team, gm, cell.pid, cell.inn, pos, false)); ctx.lockArm(g.id, cell.pid, pos); setCell(null); }} onClose=${() => setCell(null)} />`}
     </div>`;
   }
 
