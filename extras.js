@@ -1,4 +1,4 @@
-/* Dugout Manager — Arms tab (pitch counts, rest, weekend plan), trends and awards. Logic: workload.js, awards.js */
+/* Dugout Manager — Arms tab (rest from box scores, pitching plan from the schedule), trends and awards. Logic: workload.js, awards.js */
 (function () {
   "use strict";
   const { useState, useMemo } = React;
@@ -18,31 +18,33 @@
   /* ============================================================ */
   /*  Arms                                                         */
   /* ============================================================ */
-  function ArmsTab({ team, games, stats, arms, setArms, canEdit, Field }) {
+  function ArmsTab({ team, games, ordered, stats, arms, setArms, setTab, setSheet, canEdit }) {
     const [view, setView] = useState("today");
     const [date, setDate] = useState(C.todayISO());
     const results = useMemo(() => C.allResults(games, stats), [games, stats]);
-    const totals = useMemo(() => W.dayTotals(results, arms), [results, arms]);
+    const totals = useMemo(() => W.dayTotals(results), [results]);
     const ids = useMemo(() => {
       const L = (team.depth.P || []).filter((id) => team.roster.some((p) => p.id === id));
       team.roster.forEach((p) => { if (!L.includes(p.id) && totals[p.id]) L.push(p.id); });
       return L;
     }, [team, totals]);
     const nm = (id) => C.playerName(team, stats, id).replace(/\s*[-#]\s*\d+\s*$/, "").trim().toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
-    const p = { team, games, stats, arms, setArms, canEdit, Field, results, totals, ids, nm, date, setDate };
+    const p = { team, games, ordered, stats, arms, setArms, setTab, setSheet, canEdit, results, totals, ids, nm, date, setDate };
     return html`<div className="season arms">
-      <div className="seg" style=${{ marginBottom: 10 }}>${[["today", "Who can pitch"], ["plan", "Weekend plan"], ["log", "Pitch log"]].map(([v, l]) => html`<button key=${v} className=${"segb" + (view === v ? " on" : "")} style=${{ flex: 1 }} onClick=${() => setView(v)}>${l}</button>`)}</div>
-      ${view === "today" ? html`<${Today} ...${p} />` : view === "plan" ? html`<${Weekend} ...${p} />` : html`<${Log} ...${p} />`}
+      <div className="seg" style=${{ marginBottom: 10 }}>${[["today", "Who can pitch"], ["plan", "Weekend plan"]].map(([v, l]) => html`<button key=${v} className=${"segb" + (view === v ? " on" : "")} style=${{ flex: 1 }} onClick=${() => setView(v)}>${l}</button>`)}</div>
+      ${view === "today" ? html`<${Today} ...${p} />` : html`<${Weekend} ...${p} />`}
     </div>`;
   }
 
-  function Today({ arms, setArms, canEdit, totals, ids, nm, date, setDate }) {
+  function Today({ games, arms, setArms, setSheet, canEdit, totals, ids, nm, date, setDate }) {
     const [open, setOpen] = useState(null);
     const today = C.todayISO();
     const S = ids.map((id) => W.status(id, date, totals, arms));
     const rank = { ready: 0, today: 1, rest: 2 };
     S.sort((a, b) => rank[a.state] - rank[b.state] || (a.free < b.free ? -1 : a.free > b.free ? 1 : 0));
     const H = W.history(totals, arms, ids), missing = S.filter((s) => s.unknown.length);
+    // played in the last week but no box score loaded: the counts below would be too low
+    const noBox = games.filter((g) => g.date <= today && g.date > W.add(today, -7) && !(g.pitchers || []).some((p) => p.pitches) && (g.status === "final" || g.date < today));
     const word = (s) => (s.state === "ready" ? `Up to ${s.max}` : s.state === "today" ? `${s.today} thrown` : `Back ${dmd(s.free)}`);
     const why = (s) => (s.state === "today" ? `${s.left} left if he's still in this game. If he's done, he's back ${dmd(s.nextIfDone)}.`
       : s.state === "rest" ? (s.third ? "Pitched the last two days. Nobody should pitch three days in a row." : `Threw ${s.why.n} on ${dmd(s.why.d)}, so he needs ${days(W.restFor(s.why.n, s.rule))} off.`)
@@ -54,7 +56,7 @@
         <button className="chip sm" aria-label="Day after" onClick=${() => setDate(W.add(date, 1))}>›</button>
         ${date !== today ? html`<button className="chip sm" onClick=${() => setDate(today)}>Today</button>` : null}
       </div>
-      ${missing.length ? html`<div className="armwarn"><b>Pitch count missing</b> for ${missing.map((s) => `${nm(s.id)} (${s.unknown.map(md).join(", ")})`).join(", ")}. Add the box score or log it, because his rest can't be worked out until then.</div>` : null}
+      ${noBox.length || missing.length ? html`<div className="armwarn"><b>Missing a box score:</b> ${[...new Set([...noBox.map((g) => `${md(g.date)}${g.opponent ? " " + g.opponent : ""}`), ...(noBox.length ? [] : missing.flatMap((s) => s.unknown.map(md)))])].join(", ")}. Rest can't be worked out right until it's loaded. If a game wasn't played, delete it from the schedule.${canEdit ? html`<div style=${{ marginTop: 7 }}><button className="chip sm" onClick=${() => setSheet("box")}>Load box score</button></div>` : null}</div>` : null}
       <div className="list">
         ${S.map((s) => html`<div key=${s.id} className=${"armrow st-" + s.state}>
           <button className="armtop" onClick=${() => setOpen(open === s.id ? null : s.id)}>
@@ -67,7 +69,7 @@
           ${s.state === "today" ? html`<div className="bar"><div style=${{ width: Math.min(100, (s.today / s.max) * 100) + "%" }}></div></div>` : null}
           ${open === s.id ? html`<div className="armmore">
             <div className="kv"><span>Last 7 days</span><b>${s.week} pitches</b><span>Innings, last 12 months</span><b className=${s.yearInn > W.YEAR_INNINGS - 15 ? "ltxt" : ""}>${s.yearInn.toFixed(1)} of ${W.YEAR_INNINGS}</b></div>
-            ${Object.keys(totals[s.id] || {}).filter((d) => d <= date && totals[s.id][d].n > 0).sort().reverse().slice(0, 5).map((d) => html`<div key=${d} className="small dim">${dmd(d)}: ${totals[s.id][d].n} pitches${totals[s.id][d].other ? ` (${totals[s.id][d].other} outside games)` : ""}</div>`)}
+            ${Object.keys(totals[s.id] || {}).filter((d) => d <= date && totals[s.id][d].n > 0).sort().reverse().slice(0, 5).map((d) => html`<div key=${d} className="small dim">${dmd(d)}: ${totals[s.id][d].n} pitches</div>`)}
             <button className=${"chip sm" + (arms.tight[s.id] ? " on" : "")} style=${{ marginTop: 8 }} disabled=${!canEdit} onClick=${() => setArms((a) => { const t = { ...a.tight }; if (t[s.id]) delete t[s.id]; else t[s.id] = true; return { ...a, tight: t }; })}>${arms.tight[s.id] ? "✓ " : ""}Use the tighter limit (50 max)</button>
           </div>` : null}
         </div>`)}
@@ -75,7 +77,7 @@
       ${!ids.length ? html`<div className="dim">Add pitchers to the P list on the Depth tab.</div>` : null}
       <div className="sec-t">Where to stop</div>
       <div className="armstop">${[["20", "can pitch tomorrow"], ["35", "1 day off"], ["50", "2 days off"], ["65", "3 days off"], ["75", "4 days off, day's limit"]].map(([n, t]) => html`<div key=${n}><b>${n}</b><span>${t}</span></div>`)}</div>
-      <div className="dim small" style=${{ marginTop: 6, lineHeight: 1.45 }}>MLB and USA Baseball Pitch Smart limits for ages 9–10. They also say one game a day, never three days in a row, and ${W.YEAR_INNINGS} innings a year at most. Tap a kid to use the ages 7–8 limit instead. Your league or tournament may have its own rules, so check those too.</div>
+      <div className="dim small" style=${{ marginTop: 6, lineHeight: 1.45 }}>MLB and USA Baseball Pitch Smart limits for ages 9–10. They also say one game a day, never three days in a row, and ${W.YEAR_INNINGS} innings a year at most. Counts come from your box scores. Tap a kid to use the ages 7–8 limit instead. Your league or tournament may have its own rules, so check those too.</div>
       ${H.over.length || H.short.length ? html`<details className="ins-how"><summary>Looking back: ${H.over.length} over the limit, ${H.short.length} on short rest</summary>
         ${H.over.map((x, i) => html`<div key=${"o" + i} className="small armhist"><b>${nm(x.id)}</b> ${md(x.d)}: ${x.n} pitches (limit ${x.max})</div>`)}
         ${H.short.map((x, i) => html`<div key=${"s" + i} className="small armhist"><b>${nm(x.id)}</b> ${md(x.d)}: threw ${x.n} after ${x.prevN} on ${md(x.prev)}, needed ${days(x.need)} off</div>`)}
@@ -83,84 +85,67 @@
     </div>`;
   }
 
-  function Log({ arms, setArms, canEdit, ids, nm, Field }) {
-    const [d, setD] = useState({ pid: ids[0] || "", d: C.todayISO(), n: "", kind: "game" });
-    const n = Math.round(Number(d.n)), ok = d.pid && d.d && n > 0 && n <= 200;
-    const add = () => { if (!ok) return; setArms((a) => ({ ...a, log: [...a.log, { id: C.uid(), pid: d.pid, d: d.d, n, kind: d.kind }] })); setD({ ...d, n: "" }); };
-    const L = [...arms.log].sort((a, b) => (a.d < b.d ? 1 : a.d > b.d ? -1 : 0));
-    return html`<div>
-      <div className="dim small" style=${{ lineHeight: 1.45, marginBottom: 8 }}>Log a kid's pitches between games, before the box score is in. When you load the box score later, that game isn't counted twice.</div>
-      ${canEdit ? html`<div className="panel">
-        <div className="row" style=${{ gap: 8 }}>
-          <div style=${{ flex: 1.4 }}><${Field} label="Pitcher"><select value=${d.pid} onChange=${(e) => setD({ ...d, pid: e.target.value })} style=${{ width: "100%" }}>${ids.map((id) => html`<option key=${id} value=${id}>${nm(id)}</option>`)}</select><//></div>
-          <div style=${{ flex: 1 }}><${Field} label="Pitches"><input id="log-n" type="number" inputMode="numeric" min="1" max="200" value=${d.n} onChange=${(e) => setD({ ...d, n: e.target.value })} /><//></div>
-        </div>
-        <${Field} label="Day"><input type="date" value=${d.d} onChange=${(e) => setD({ ...d, d: e.target.value })} /><//>
-        <div className="seg" style=${{ marginBottom: 8 }}>${[["game", "In a game"], ["other", "Lesson or other team"]].map(([v, l]) => html`<button key=${v} className=${"segb" + (d.kind === v ? " on" : "")} style=${{ flex: 1 }} onClick=${() => setD({ ...d, kind: v })}>${l}</button>`)}</div>
-        <button className="chip blue" style=${{ width: "100%", padding: 11 }} disabled=${!ok} onClick=${add}>Add</button>
-      </div>` : html`<div className="dim small">Coaches can add pitch counts after signing in.</div>`}
-      <div className="sec-t">Logged by hand</div>
-      ${!L.length ? html`<div className="dim small">Nothing yet. Pitch counts from box scores are already counted.</div>` : null}
-      <div className="list">${L.map((e) => html`<div key=${e.id} className="row" style=${{ padding: "6px 0" }}><span className="grow"><b>${nm(e.pid)}</b> <span className="dim small">${dmd(e.d)}${e.kind === "other" ? " · lesson or other team" : ""}</span></span><b>${e.n}</b>${canEdit ? html`<button className="xb" aria-label="Delete" onClick=${() => setArms((a) => ({ ...a, log: a.log.filter((x) => x.id !== e.id) }))}>✕</button>` : null}</div>`)}</div>
-    </div>`;
-  }
-
-  function Weekend({ team, games, arms, setArms, canEdit, results, totals, ids, nm, Field }) {
-    const today = C.todayISO();
-    const nextSat = W.add(today, (6 - dow(today) + 7) % 7);
-    const upcoming = games.filter((g) => g.status !== "final" && g.date >= today).sort((a, b) => (a.date + (a.time || "") < b.date + (b.time || "") ? -1 : 1));
-    const firstDay = arms.plan ? arms.plan.start : nextSat;
-    const mode = (arms.plan && arms.plan.mode) || "even";
-    const plan = arms.plan ? arms.plan.games : [];
+  function Weekend({ team, games, ordered, arms, setArms, setTab, setSheet, canEdit, results, totals, ids, nm }) {
+    const today = C.todayISO(), slots = arms.plan.slots, mode = arms.plan.mode;
+    const at = Object.fromEntries((ordered || games).map((g, i) => [g.id, i]));
+    const key = (g) => g.date + (g.time || "~") + String(at[g.id]).padStart(4, "0");
+    const upcoming = games.filter((g) => g.status !== "final" && g.date >= today).sort((a, b) => (key(a) < key(b) ? -1 : 1));
+    const sets = W.gameSets(upcoming);
+    const [pick, setPick] = useState(null);
+    const cur = sets.find((L) => L.some((g) => g.id === pick)) || sets[0];
     const rt = useMemo(() => W.rates(results, ids), [results, ids]);
-    const ctx = { rates: rt.by, totals, arms };
-    const save = (start, gs, m) => setArms((a) => ({ ...a, plan: { start, mode: m || mode, games: [...gs].sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0)) } }));
-    const fresh = (date, label, inn) => ({ id: C.uid(), date, label: label || "", inn: inn || 4, slots: [] });
-    const span = [0, 1, 2, 3].map((i) => W.add(firstDay, i));
-    const count = (d) => plan.filter((g) => g.date === d).length;
-    const step = (d, by) => { if (by > 0) save(firstDay, [...plan, fresh(d)]); else { const last = [...plan].reverse().find((g) => g.date === d); if (last) save(firstDay, plan.filter((g) => g !== last)); } };
-    const inRange = upcoming.filter((g) => g.date >= firstDay && g.date <= span[3]);
-    const fromSchedule = () => save(firstDay, inRange.map((g) => fresh(g.date, g.opponent, Math.min(g.innings || 4, 7))));
-    const setG = (id, fn) => save(firstDay, plan.map((g) => (g.id === id ? fn(g) : g)));
-    const run = () => save(firstDay, W.suggest(plan.map((g) => ({ ...g, slots: g.slots.filter((s) => s.lock) })), ids, ctx, mode));
-    const issues = W.checkPlan(plan, ctx), nIssues = Object.keys(issues).length, short = plan.reduce((s, g) => s + Math.max(0, g.inn - g.slots.reduce((t, x) => t + x.inn, 0)), 0);
-    const filled = plan.some((g) => g.slots.length), used = new Set(plan.flatMap((g) => g.slots.map((s) => s.pid)));
-    const num = {}; const title = (g) => { num[g.date] = (num[g.date] || 0) + 1; return `${dmd(g.date)}, game ${num[g.date]}`; };
-    return html`<div className=${canEdit ? "" : "ro"}>
-      ${!canEdit && !plan.length ? html`<div className="dim">No weekend plan yet.</div>` : null}
-      ${canEdit ? html`<div className="panel">
-        <${Field} label="First day"><input type="date" value=${firstDay} onChange=${(e) => e.target.value && save(e.target.value, [])} /><//>
-        <div className="armdays">${span.map((d) => html`<div key=${d}><small>${dmd(d)}</small><div className="row" style=${{ gap: 4, justifyContent: "center" }}><button className="chip sm" aria-label=${"Fewer games " + dmd(d)} disabled=${!count(d)} onClick=${() => step(d, -1)}>−</button><b>${count(d)}</b><button className="chip sm" aria-label=${"More games " + dmd(d)} disabled=${plan.length >= 7} onClick=${() => step(d, 1)}>+</button></div></div>`)}</div>
-        <div className="dim small" style=${{ textAlign: "center", marginTop: 4 }}>Games each day</div>
-        ${inRange.length ? html`<button className="chip sm" style=${{ width: "100%", marginTop: 8, padding: 9 }} onClick=${fromSchedule}>Use the ${inRange.length} scheduled game${inRange.length === 1 ? "" : "s"}</button>` : null}
-        <div className="seg" style=${{ margin: "10px 0 8px" }}>${[["even", "Spread them out"], ["last", "Save for last day"]].map(([v, l]) => html`<button key=${v} className=${"segb" + (mode === v ? " on" : "")} style=${{ flex: 1 }} onClick=${() => save(firstDay, plan, v)}>${l}</button>`)}</div>
-        <button className="chip blue" style=${{ width: "100%", padding: 11 }} disabled=${!plan.length} onClick=${run}>${filled ? "Suggest again" : "Suggest pitchers"}</button>
-        ${plan.some((g) => g.slots.some((s) => s.lock)) ? html`<div className="dim small" style=${{ marginTop: 6 }}>🔒 picks stay put when you suggest again.</div>` : null}
+    const setName = (L) => { const a = L[0].date, z = L[L.length - 1].date; return a === z ? dmd(a) : `${dmd(a)} – ${dmd(z)}`; };
+    if (!cur) return html`<div className="panel" style=${{ textAlign: "center", padding: 18 }}>
+      <b style=${{ fontSize: 16 }}>No upcoming games on the schedule</b>
+      <div className="dim small" style=${{ margin: "6px 0 12px", lineHeight: 1.45 }}>Once your games are on the Schedule tab, they show up here by weekend, ready for pitchers.</div>
+      <button className="chip blue" style=${{ padding: 11 }} onClick=${() => setTab("sched")}>Go to Schedule</button>
+    </div>`;
+    const all = upcoming.map((g) => ({ id: g.id, date: g.date, inn: g.innings || 4, slots: slots[g.id] || [] }));   // every planned game, so rest carries across weeks
+    const allIssues = W.checkPlan(all, { rates: rt.by, totals, arms });
+    const plan = cur.map((g) => ({ g, i: all.findIndex((x) => x.id === g.id) })).map((x) => ({ ...x, slots: all[x.i].slots, inn: all[x.i].inn }));
+    const bad = (x, si) => allIssues[x.i + ":" + si];
+    const saveSlots = (m, md2) => setArms((a) => { const live = {}; upcoming.forEach((g) => { const s = m[g.id] || a.plan.slots[g.id]; if (s && s.length) live[g.id] = s; }); return { ...a, plan: { mode: md2 || a.plan.mode, slots: live } }; });
+    const setSlots = (gid, fn) => setArms((a) => ({ ...a, plan: { ...a.plan, slots: { ...a.plan.slots, [gid]: fn(a.plan.slots[gid] || []) } } }));
+    const run = () => {
+      const before = upcoming.filter((g) => g.date < cur[0].date);
+      const ctx = { rates: rt.by, arms, totals: W.withPlanned(totals, before, slots, rt.by) };
+      const out = W.suggest(plan.map((x) => ({ id: x.g.id, date: x.g.date, inn: x.inn, slots: x.slots.filter((s) => s.lock) })), ids, ctx, mode);
+      saveSlots(Object.fromEntries(out.map((g) => [g.id, g.slots])));
+    };
+    const filled = plan.some((x) => x.slots.length), short = plan.reduce((s, x) => s + Math.max(0, x.inn - x.slots.reduce((t, y) => t + y.inn, 0)), 0);
+    const nBad = plan.reduce((s, x) => s + x.slots.filter((y, si) => bad(x, si)).length, 0), used = new Set(plan.flatMap((x) => x.slots.map((s) => s.pid)));
+    return html`<div>
+      ${sets.length > 1 ? html`<div className="armsets">${sets.map((L) => html`<button key=${L[0].id} className=${"chip sm" + (L === cur ? " on" : "")} onClick=${() => setPick(L[0].id)}>${setName(L)}</button>`)}</div>` : null}
+      <div className="row" style=${{ alignItems: "baseline", marginBottom: 8 }}><b className="grow" style=${{ fontSize: 17 }}>${setName(cur)}</b><span className="dim small">${cur.length} game${cur.length === 1 ? "" : "s"} from the schedule</span></div>
+      ${canEdit ? html`<div>
+        ${cur[0].date !== cur[cur.length - 1].date ? html`<div className="seg" style=${{ marginBottom: 8 }}>${[["even", "Spread them out"], ["last", "Save for last day"]].map(([v, l]) => html`<button key=${v} className=${"segb" + (mode === v ? " on" : "")} style=${{ flex: 1 }} onClick=${() => saveSlots({}, v)}>${l}</button>`)}</div>` : null}
+        <button className="chip blue" style=${{ width: "100%", padding: 11 }} onClick=${run}>${filled ? "Suggest again" : "Suggest pitchers"}</button>
+        ${plan.some((x) => x.slots.some((s) => s.lock)) ? html`<div className="dim small" style=${{ marginTop: 6 }}>🔒 picks stay put when you suggest again.</div>` : null}
       </div>` : null}
-      ${filled && short ? html`<div className="armwarn"><b>${short} inning${short === 1 ? "" : "s"} not covered.</b> There aren't enough rested arms for this many games. Bring up another pitcher on the Depth tab, or plan a shorter game.</div>` : null}
-      ${nIssues ? html`<div className="armwarn"><b>${nIssues} pick${nIssues === 1 ? " breaks" : "s break"} the rest rules.</b> See the notes below.</div>` : null}
-      ${plan.map((g, gi) => { const have = g.slots.reduce((t, s) => t + s.inn, 0); return html`<div key=${g.id} className="panel armgame">
-        <div className="row"><b className="grow">${title(g)}${g.label ? html` <span className="dim small">${g.label}</span>` : null}</b>
-          ${canEdit ? html`<button className="chip sm" aria-label="Shorter game" disabled=${g.inn <= 1} onClick=${() => setG(g.id, (x) => ({ ...x, inn: x.inn - 1 }))}>−</button>` : null}<span className="small">${g.inn} inn</span>${canEdit ? html`<button className="chip sm" aria-label="Longer game" disabled=${g.inn >= 7} onClick=${() => setG(g.id, (x) => ({ ...x, inn: x.inn + 1 }))}>+</button>` : null}</div>
-        ${g.slots.map((s, si) => { const r = rt.by[s.pid], rule = W.ruleFor(arms, s.pid), est = r ? W.estimate(r, s.inn) : 0, bad = issues[gi + ":" + si];
-          const edit = (o) => setG(g.id, (x) => ({ ...x, slots: x.slots.map((y, j) => (j === si ? { ...y, lock: true, ...o } : y)) }));
-          return html`<div key=${si} className=${"armslot" + (bad ? " bad" : "")}>
+      ${filled && short ? html`<div className="armwarn"><b>${short} inning${short === 1 ? "" : "s"} not covered.</b> There aren't enough rested arms for this many innings. Bring up another pitcher on the Depth tab, or plan fewer innings.</div>` : null}
+      ${nBad ? html`<div className="armwarn"><b>${nBad} pick${nBad === 1 ? " breaks" : "s break"} the rest rules.</b> See the notes below.</div>` : null}
+      ${plan.map((x) => { const g = x.g, have = x.slots.reduce((t, s) => t + s.inn, 0); return html`<div key=${g.id} className="panel armgame">
+        <div className="row"><div className="grow" style=${{ minWidth: 0 }}><b>${g.opponent ? (g.home === false ? "@ " : "vs ") + g.opponent : "No opponent yet"}</b><div className="dim small">${dmd(g.date)}${g.time ? " " + C.fmtTime(g.time) : ""} · ${x.inn} innings</div></div>
+          ${canEdit ? html`<button className="chip sm" onClick=${() => setSheet({ editGame: g.id })}>Edit game</button>` : null}</div>
+        ${x.slots.map((s, si) => { const r = rt.by[s.pid], rule = W.ruleFor(arms, s.pid), est = r ? W.estimate(r, s.inn) : 0, why = bad(x, si);
+          const edit = (o) => setSlots(g.id, (L) => L.map((y, j) => (j === si ? { ...y, lock: true, ...o } : y)));
+          return html`<div key=${si} className=${"armslot" + (why ? " bad" : "")}>
             <div className="row" style=${{ gap: 5 }}>
               <span className="dim small" style=${{ width: 34, flex: "none" }}>${si === 0 ? "Start" : "Then"}</span>
               ${canEdit ? html`<select value=${s.pid} aria-label="Pitcher" onChange=${(e) => edit({ pid: e.target.value })} style=${{ flex: 1, minWidth: 0 }}>${(ids.includes(s.pid) ? ids : [s.pid, ...ids]).map((id) => html`<option key=${id} value=${id}>${nm(id)}</option>`)}</select>
               <button className="chip sm" aria-label="Fewer innings" disabled=${s.inn <= 1} onClick=${() => edit({ inn: s.inn - 1 })}>−</button><b style=${{ width: 12, textAlign: "center" }}>${s.inn}</b><button className="chip sm" aria-label="More innings" disabled=${s.inn >= 4} onClick=${() => edit({ inn: s.inn + 1 })}>+</button>
-              <button className=${"chip sm" + (s.lock ? " on" : "")} aria-label=${s.lock ? "Unlock" : "Lock"} onClick=${() => setG(g.id, (x) => ({ ...x, slots: x.slots.map((y, j) => (j === si ? { ...y, lock: !y.lock } : y)) }))}>${s.lock ? "🔒" : "🔓"}</button>
-              <button className="xb" aria-label="Remove" onClick=${() => setG(g.id, (x) => ({ ...x, slots: x.slots.filter((y, j) => j !== si) }))}>✕</button>`
+              <button className=${"chip sm" + (s.lock ? " on" : "")} aria-label=${s.lock ? "Unlock" : "Lock"} onClick=${() => setSlots(g.id, (L) => L.map((y, j) => (j === si ? { ...y, lock: !y.lock } : y)))}>${s.lock ? "🔒" : "🔓"}</button>
+              <button className="xb" aria-label="Remove" onClick=${() => setSlots(g.id, (L) => L.filter((y, j) => j !== si))}>✕</button>`
               : html`<b className="grow">${nm(s.pid)}</b><span>${s.inn} inn</span>`}
             </div>
             <div className="small dim armest">About ${est} pitches. <b>Pull him at ${W.stopAt(est, rule)}.</b>${r && r.inn < 3 ? " Hardly pitched yet, so this is a guess." : ""}</div>
-            ${bad ? html`<div className="small armbad">⚠ ${bad.map((t) => t.replace(/\d{4}-\d\d-\d\d/, (x) => dmd(x))).join("; ")}</div>` : null}
+            ${why ? html`<div className="small armbad">⚠ ${why.map((t) => t.replace(/\d{4}-\d\d-\d\d/, (d) => dmd(d))).join("; ")}</div>` : null}
           </div>`; })}
-        <div className="row" style=${{ marginTop: 6 }}><span className=${"small grow " + (have === g.inn ? "okay" : "warn")}>${have === g.inn ? "✓ All innings covered" : have < g.inn ? `${g.inn - have} inning${g.inn - have === 1 ? "" : "s"} open` : `${have - g.inn} more than needed`}</span>
-          ${canEdit && ids.length ? html`<button className="chip sm" onClick=${() => setG(g.id, (x) => ({ ...x, slots: [...x.slots, { pid: ids.find((id) => !used.has(id)) || ids[0], inn: 1, lock: true }] }))}>+ Pitcher</button>` : null}</div>
+        ${x.slots.length || canEdit ? html`<div className="row" style=${{ marginTop: 6 }}><span className=${"small grow " + (have === x.inn ? "okay" : "warn")}>${have === x.inn ? "✓ All innings covered" : have < x.inn ? `${x.inn - have} inning${x.inn - have === 1 ? "" : "s"} open` : `${have - x.inn} more than needed`}</span>
+          ${canEdit && ids.length ? html`<button className="chip sm" onClick=${() => setSlots(g.id, (L) => [...L, { pid: ids.find((id) => !used.has(id)) || ids[0], inn: 1, lock: true }])}>+ Pitcher</button>` : null}</div>` : html`<div className="dim small" style=${{ marginTop: 6 }}>No pitchers planned yet.</div>`}
       </div>`; })}
       ${filled ? html`<div className="sec-t">In reserve</div><div>${ids.filter((id) => !used.has(id)).map(nm).join(", ") || html`<span className="dim">Nobody. Every pitcher has a job.</span>`}</div>` : null}
-      <div className="dim small" style=${{ marginTop: 10, lineHeight: 1.45 }}>Each kid gets one game, and the steadiest arm starts because the first inning matters most. Picks use runs allowed and pitches per inning; kids who've hardly pitched are treated as about average. The plan is a starting point, not a forecast.</div>
+      <div className="dim small" style=${{ marginTop: 10, lineHeight: 1.45 }}>Dates, opponents and innings come from the Schedule tab. Each kid gets one game, and the steadiest arm starts because the first inning matters most. Picks use runs allowed and pitches per inning; kids who've hardly pitched are treated as about average. It's a starting point, not a forecast.</div>
     </div>`;
   }
 

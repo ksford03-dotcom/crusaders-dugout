@@ -15,27 +15,37 @@
   const ruleFor = (arms, id) => ((arms && arms.tight) || {})[id] ? RULES.tight : RULES.std;
   const restFor = (n, rule) => (n > 0 ? rule.rest.find(([hi]) => n <= hi)[1] : 0);
 
+  // stored per team: who uses the tighter limit, and the pitchers planned for each scheduled game
   function normalizeArms(a) {
-    const o = a && typeof a === "object" ? a : {};
-    return {
-      log: (Array.isArray(o.log) ? o.log : []).filter((e) => e && e.pid && e.d && e.n > 0),
-      tight: o.tight && typeof o.tight === "object" ? o.tight : {},
-      plan: o.plan && Array.isArray(o.plan.games) ? o.plan : null,
-    };
+    const o = a && typeof a === "object" ? a : {}, p = o.plan && typeof o.plan === "object" ? o.plan : {}, slots = {};
+    Object.keys(p.slots && typeof p.slots === "object" ? p.slots : {}).forEach((gid) => { if (Array.isArray(p.slots[gid])) slots[gid] = p.slots[gid].filter((s) => s && s.pid && s.inn > 0); });
+    return { tight: o.tight && typeof o.tight === "object" ? o.tight : {}, plan: { mode: p.mode === "last" ? "last" : "even", slots } };
   }
 
-  /* pitches per kid per day. Box scores and the hand-kept log can describe the same game, so a day counts
-     whichever of the two is higher, plus anything logged as "other" (lessons, another team). */
-  function dayTotals(results, arms) {
-    const by = {}, slot = (id, d) => { const k = (by[id] = by[id] || {}); return (k[d] = k[d] || { box: 0, game: 0, other: 0, games: 0, outs: 0, unknown: false }); };
+  /* pitches per kid per day, straight from the box scores */
+  function dayTotals(results) {
+    const by = {};
     results.forEach((g) => (g.pitchers || []).forEach((p) => {
       if (isGuest(p.id) || !g.date) return;
-      const x = slot(p.id, g.date); x.games++; x.outs += outs(p.ip);
-      if (p.pitches) x.box += p.pitches; else if (outs(p.ip) > 0) x.unknown = true;
+      const k = (by[p.id] = by[p.id] || {}), x = (k[g.date] = k[g.date] || { n: 0, games: 0, outs: 0, unknown: false });
+      x.games++; x.outs += outs(p.ip);
+      if (p.pitches) x.n += p.pitches; else if (outs(p.ip) > 0) x.unknown = true;
     }));
-    ((arms && arms.log) || []).forEach((e) => { const x = slot(e.pid, e.d); x[e.kind === "other" ? "other" : "game"] += e.n; });
-    Object.values(by).forEach((days) => Object.values(days).forEach((x) => { x.n = Math.max(x.box, x.game) + x.other; if (x.game >= x.box && x.game > 0) x.unknown = false; }));
     return by;
+  }
+  // real counts plus the estimates for games already planned, so a weekend respects Thursday's plan
+  function withPlanned(totals, games, slots, rt) {
+    const out = {}; Object.keys(totals).forEach((id) => { out[id] = { ...totals[id] }; });
+    games.forEach((g) => (slots[g.id] || []).forEach((s) => { if (!rt[s.pid]) return;
+      const k = (out[s.pid] = out[s.pid] || {}), x = k[g.date] || { n: 0, games: 0, outs: 0, unknown: false };
+      k[g.date] = { ...x, n: x.n + estimate(rt[s.pid], s.inn), games: x.games + 1 }; }));
+    return out;
+  }
+  // scheduled games in sets: days that touch belong together (Sat + Sun), a midweek game stands alone
+  function gameSets(games) {
+    const out = [];
+    games.forEach((g) => { const L = out[out.length - 1], last = L && L[L.length - 1]; if (last && g.date <= add(last.date, 1)) L.push(g); else out.push([g]); });
+    return out;
   }
 
   function status(id, date, totals, arms) {
@@ -157,7 +167,7 @@
     });
   }
 
-  const api = { RULES, YEAR_INNINGS, add, ruleFor, restFor, normalizeArms, dayTotals, status, history, rates, estimate, stopAt, checkPlan, suggest };
+  const api = { RULES, YEAR_INNINGS, add, ruleFor, restFor, normalizeArms, dayTotals, withPlanned, gameSets, status, history, rates, estimate, stopAt, checkPlan, suggest };
   root.CRU_ARMS = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

@@ -50,7 +50,7 @@
     const [stats, setStatsRaw] = useState((cached && cached.stats) || { seasons: [] });
     const statsRef = useRef({ seasons: [] });
     statsRef.current = stats;
-    const [arms, setArmsRaw] = useState(W.normalizeArms(cached && cached.arms));   // pitch log + weekend plan
+    const [arms, setArmsRaw] = useState(W.normalizeArms(cached && cached.arms));   // pitching limits + weekend plan
     const armsRef = useRef(null);
     armsRef.current = arms;
     const [lastSync, setLastSync] = useState(null);
@@ -438,7 +438,7 @@
         : tab === "bat" ? html`<${Batting} ...${ctx} />`
         : tab === "depth" ? html`<${Depth} ...${ctx} />`
         : tab === "sched" ? html`<${Schedule} ...${ctx} />`
-        : tab === "arms" ? html`<${window.CRU_EXTRAS.ArmsTab} ...${ctx} Field=${Field} />`
+        : tab === "arms" ? html`<${window.CRU_EXTRAS.ArmsTab} ...${ctx} />`
         : tab === "insights" ? (window.CRU_INSIGHTS ? html`<${window.CRU_INSIGHTS.InsightsTab} ctx=${ctx} Splits=${Insights} Sheet=${Sheet} />` : html`<${Notice} title="Insights didn't load">Reopen the app.<//>`)
         : html`<${Season} ...${ctx} />`;
     }
