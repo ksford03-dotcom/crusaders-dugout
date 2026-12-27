@@ -210,8 +210,8 @@ input:focus,button:focus-visible{outline:2px solid var(--accent);outline-offset:
 .slot-name{font-size:12px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:74px}
 .slot.open{background:rgba(255,255,255,.14);color:var(--chalk);border:1px dashed rgba(255,255,255,.5)}
 .slot.open .slot-name{font-size:10px;font-weight:700;opacity:.9}
-.slot.over,.bchip.over,.bench.over{outline:3px solid var(--sky);outline-offset:1px}
-.bench{flex:none;display:flex;flex-wrap:wrap;gap:5px;align-items:center;padding:6px;margin-top:6px;border-radius:8px;background:rgba(var(--bench-rgb),.14);border:1px solid rgba(var(--bench-rgb),.45);min-height:44px}
+.slot.over,.bchip.over,.benchbar.over{outline:3px solid var(--sky);outline-offset:1px}
+.benchbar{flex:none;display:flex;flex-wrap:wrap;gap:5px;align-items:center;padding:6px;margin-top:6px;border-radius:8px;background:rgba(var(--bench-rgb),.14);border:1px solid rgba(var(--bench-rgb),.45);min-height:44px}
 .bench-l{font-size:10px;font-weight:900;color:var(--bench-text);letter-spacing:.06em;margin-right:2px}
 .bchip{background:var(--bench);color:var(--chalk);border-radius:6px;padding:4px 8px;font-weight:800;font-size:12px;display:flex;flex-direction:column;align-items:center;line-height:1.1;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .bchip small{font-size:9px;font-weight:600;opacity:.85}

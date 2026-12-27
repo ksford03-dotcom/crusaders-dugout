@@ -460,7 +460,7 @@
     return html`<header className="hdr">
       <img src=${window.CRU_LOGO} alt="" className="crest" />
       <div className="hdr-mid">
-        <div className="hdr-1">${A.teams.length > 1 ? html`<button className="teambtn" aria-label="Switch team" onClick=${() => setSheet("teams")}><span className="team">${name}</span><span className="caret">▼</span></button>` : html`<span className="team">${name}</span>`}${window.DM_TEST ? null : html`<span className="appname">Dugout Manager</span>`}</div>
+        <div className="hdr-1">${A.teams.length > 1 ? html`<button className="teambtn" aria-label="Switch team" onClick=${() => setSheet("teams")}><span className="team">${name}</span><span className="caret">▼</span></button>` : html`<span className="team">${name}</span>`}${A.teams.length > 1 ? null : html`<span className="appname">Dugout Manager</span>`}</div>
         <div className="hdr-2">
           ${window.DM_TEST ? html`<span className="testtag">TEST</span>` : null}
           ${g ? html`<span>${g.opponent ? (g.home === false ? "@ " : "vs ") + g.opponent : "No opponent"} · ${C.pretty(g.date)}${g.time ? " " + C.fmtTime(g.time) : ""}${g.status === "final" ? " · final" : ""}</span>` : null}
@@ -565,7 +565,7 @@
             })}
           </div>
         </div>
-        <div className=${"bench" + (drag && drag.over === "bench" ? " over" : "")} data-drop="bench">
+        <div className=${"benchbar" + (drag && drag.over === "bench" ? " over" : "")} data-drop="bench">
           <span className="bench-l">Bench</span>
           ${benched.length === 0 ? html`<span className="dim">nobody</span>` : null}
           ${benched.map((p) => html`<div key=${p.id} className=${"bchip" + (drag && drag.over === "player:" + p.id ? " over" : "")} data-drop=${"player:" + p.id}
