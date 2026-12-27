@@ -996,7 +996,7 @@
         setErr("");
         const m = (f.name || "").match(/(spring|summer|fall|winter)[ _-]*(\d{4})/i);
         const label = m ? `${m[1][0].toUpperCase()}${m[1].slice(1).toLowerCase()} ${m[2]}` : "";
-        const pairs = C.matchStatsToRoster(team.roster, parsed.players).map((x) => ({ ...x, choice: x.playerId || "" }));
+        const pairs = C.matchStatsToRoster(C.everyone(team, stats), parsed.players).map((x) => ({ ...x, choice: x.playerId || "" }));
         setDraft({ label, current: false, parsed, pairs });
       };
       rd.onerror = () => setErr("Couldn't read that file.");
@@ -1063,7 +1063,7 @@
             <span style=${{ flex: 1, minWidth: 0 }}><b style=${{ fontSize: 13 }}>${x.row.first} ${x.row.last}</b> <span className="dim small">#${x.row.number} · ${x.row.counts.pa} PA</span></span>
             <select value=${x.choice} onChange=${(e) => { const pairs = draft.pairs.map((y, j) => (j === i ? { ...y, choice: e.target.value } : y)); setDraft({ ...draft, pairs }); }}>
               <option value="">Not on team</option>
-              ${team.roster.map((p) => html`<option key=${p.id} value=${p.id}>${p.name}</option>`)}
+              ${C.everyone(team, stats).map((p) => html`<option key=${p.id} value=${p.id}>${p.name}${C.hasLeft(team, p.id) ? " (left)" : ""}</option>`)}
             </select>
           </div>`)}
         </div>
@@ -1077,9 +1077,9 @@
   /* ============================================================ */
   /*  One game's stats (from its box score)                        */
   /* ============================================================ */
-  function GameStatsSheet({ team, game, onClose }) {
+  function GameStatsSheet({ team, stats, game, onClose }) {
     const g = game;
-    const nameOf = (id) => { if (String(id).startsWith("guest:")) return String(id).slice(6).replace(/\b\w+/g, (w) => w[0] + w.slice(1).toLowerCase()) + " (guest)"; const p = team.roster.find((x) => x.id === id); return p ? p.name : "?"; };
+    const nameOf = (id) => { if (String(id).startsWith("guest:")) return String(id).slice(6).replace(/\b\w+/g, (w) => w[0] + w.slice(1).toLowerCase()) + " (guest)"; return C.playerName(team, stats, id) + (C.hasLeft(team, id) ? " (left)" : ""); };
     const box = g.box || {};
     const bat = box.batting || [];
     const res = g.us > g.them ? "W" : g.us < g.them ? "L" : "T";
@@ -1142,7 +1142,7 @@
     const [busy, setBusy] = useState(false);
     const [d, setD] = useState(null);
     const show = useMemo(() => Object.assign({}, ...(((stats && stats.seasons) || []).map((se) => se.show || {}))), [stats]);
-    const nameOf = (id) => { if (String(id).startsWith("guest:")) return String(id).slice(6) + " (guest)"; const p = team.roster.find((x) => x.id === id); return p ? p.name : "?"; };
+    const nameOf = (id) => { if (String(id).startsWith("guest:")) return String(id).slice(6) + " (guest)"; return C.playerName(team, stats, id) + (C.hasLeft(team, id) ? " (left)" : ""); };
 
     const pick = async (e) => {
       const f = e.target.files && e.target.files[0];
@@ -1163,7 +1163,7 @@
         const norm = (x) => String(x || "").toLowerCase().replace(/[^a-z0-9]/g, "");
         const best = targets.find((t) => norm(t.label).includes(norm(u.opponent).slice(0, 6))) || targets[0];
         setD({ ...u, file: f.name, targets, target: best ? best.key : "new", kind: best ? best.kind : "league",
-          rows: u.pitchers.map((p) => ({ ...p, id: C.matchPitcher(team.roster, show, p) })) });
+          rows: u.pitchers.map((p) => ({ ...p, id: C.matchPitcher(C.everyone(team, stats), show, p) })) });
       } catch (ex) { setErr(ex.message || String(ex)); }
       setBusy(false);
     };
@@ -1171,7 +1171,7 @@
     const save = () => {
       const pitchers = d.rows.map((p) => ({ id: p.id, ip: p.ip, h: p.h, r: p.r, er: p.er, bb: p.bb, so: p.so, pitches: p.pitches || null, strikes: p.strikes || null }));
       const batting = (d.batting || []).map((b) => {
-        const o = { id: C.matchPitcher(team.roster, show, b), pos: b.pos, ab: b.ab, r: b.r, h: b.h, rbi: b.rbi, bb: b.bb, so: b.so };
+        const o = { id: C.matchPitcher(C.everyone(team, stats), show, b), pos: b.pos, ab: b.ab, r: b.r, h: b.h, rbi: b.rbi, bb: b.bb, so: b.so };
         ["d2", "d3", "hr", "sb", "hbp"].forEach((k) => { if (b[k]) o[k] = b[k]; });
         return o;
       });
@@ -1204,7 +1204,7 @@
         ${d.rows.map((p, i) => html`<div key=${i} className="insrow" style=${{ gridTemplateColumns: "1fr auto" }}>
           <span className="small">${p.name} #${p.num} · ${p.ip} IP, ${p.r} R (${p.er} ER), ${p.bb} BB, ${p.so} K${i === 0 ? " · starter" : ""}</span>
           <select value=${p.id} onChange=${(e) => setRow(i, e.target.value)}>
-            ${team.roster.map((pl) => html`<option key=${pl.id} value=${pl.id}>${pl.name}</option>`)}
+            ${C.everyone(team, stats).map((pl) => html`<option key=${pl.id} value=${pl.id}>${pl.name}${C.hasLeft(team, pl.id) ? " (left)" : ""}</option>`)}
             <option value=${"guest:" + p.name}>${p.name} (guest)</option>
           </select>
         </div>`)}
@@ -1226,7 +1226,7 @@
   /*  Insights: records split by runs, game type, month, starter   */
   /* ============================================================ */
   function Insights({ team, stats, setStats, canEdit, list, scope, nameFmt }) {
-    const nameOf = nameFmt || ((id) => { if (String(id).startsWith("guest:")) return String(id).slice(6) + " (guest)"; const p = team.roster.find((x) => x.id === id); return p ? p.name : "?"; });
+    const nameOf = nameFmt || ((id) => { if (String(id).startsWith("guest:")) return String(id).slice(6) + " (guest)"; return C.playerName(team, stats, id) + (C.hasLeft(team, id) ? " (left)" : ""); });
     const [editing, setEditing] = useState(false);
     if (!list.length) return null;
     const ins = C.insights(list);
@@ -1271,7 +1271,7 @@
               <button className=${"chip sm" + (g.kind === "tournament" ? " on" : "")} onClick=${() => patch(g, { kind: g.kind === "tournament" ? "league" : "tournament" })}>${g.kind === "tournament" ? "✓ " : ""}Tournament</button>
               <select value=${g.starter || ""} onChange=${(e) => patch(g, { starter: e.target.value || null })}>
                 <option value="">Starter —</option>
-                ${team.roster.map((p) => html`<option key=${p.id} value=${p.id}>${p.name}</option>`)}
+                ${C.everyone(team, stats).map((p) => html`<option key=${p.id} value=${p.id}>${p.name}${C.hasLeft(team, p.id) ? " (left)" : ""}</option>`)}
               </select>
             </div>
           </div>`)}
@@ -1342,6 +1342,8 @@
     const pitching = mode === "pitch";
     const COLS = pitching ? PITCH_TBL : STAT_COLS;
     let rows = team.roster.map((p) => ({ p, st: lineFor(p.id, pitching) }));
+    // kids who left stay in the table for any season they have stats in
+    C.formerPlayers(team, stats).forEach((p) => { const st = lineFor(p.id, pitching); if (st) rows.push({ p, st, left: true }); });
     if (pitching) rows = rows.filter((r) => r.st);
     const v = (r) => (r.st ? statNum(r.st[sort.col]) : null);
     rows.sort((a, b) => {
@@ -1372,8 +1374,8 @@
             ${COLS.map(([k, l]) => html`<th key=${k} className=${sort.col === k ? "on" : ""} onClick=${() => clickCol(k)}>${l}${sort.col === k ? (sort.dir < 0 ? "▾" : "▴") : ""}</th>`)}
           </tr></thead>
           <tbody>
-            ${rows.map(({ p, st }) => html`<tr key=${p.id} onClick=${() => setSheet({ player: p.id })} className=${st ? "" : "faded"}>
-              <td className="stick">${p.name}</td>
+            ${rows.map(({ p, st, left }) => html`<tr key=${p.id} onClick=${() => setSheet({ player: p.id })} className=${st ? "" : "faded"}>
+              <td className="stick">${p.name}${left ? html` <span className="dim">(left)</span>` : null}</td>
               ${COLS.map(([k]) => html`<td key=${k}>${st && st[k] != null && st[k] !== "-" ? st[k] : "–"}</td>`)}
             </tr>`)}
           </tbody>
@@ -1402,7 +1404,7 @@
   const LABEL = { "K-L": "K looking", "C%": "Contact %", "QAB%": "Quality AB %", "PS/PA": "Pitches/PA", "2S+3%": "Battles with 2 strikes %", "6+%": "6+ pitch ABs %", "BA/RISP": "AVG, runners on 2nd/3rd", "2OUTRBI": "2-out RBI", "LOB": "Left on base", "TB": "Total bases" };
 
   function PlayerSheet({ team, stats, notes, setNote, notesOn, canEdit, g, pid, setSheet, onClose }) {
-    const p = team.roster.find((x) => x.id === pid);
+    const p = C.everyone(team, stats).find((x) => x.id === pid);
     if (!p) return null;
     const seasons = (stats && stats.seasons) || [];
     // what the model expects from him: team average, overtaken by his own stats as they pile up
@@ -1413,7 +1415,7 @@
     const reach = prof.bb + prof.roe + prof.s1 + prof.s2 + prof.s3 + prof.hr;
     const statShare = st && st.pa ? st.pa / (st.pa + 60) : 0;
     const run = L.runner({}, st, pooled, {});
-    return html`<${Sheet} title=${p.name} onClose=${onClose} tall>
+    return html`<${Sheet} title=${p.name + (C.hasLeft(team, pid) ? " (left the team)" : "")} onClose=${onClose} tall>
       <div className="panel" style=${{ marginBottom: 10 }}>
         <div className="sec-t" style=${{ marginTop: 0 }}>Projected per plate appearance</div>
         <div className="kv">
@@ -1581,13 +1583,24 @@
     </form>`;
   }
 
-  function SetupSheet({ team, S, A, setTeam, setGame, setSheet, onClose }) {
+  function SetupSheet({ team, stats, S, A, setTeam, setGame, setSheet, onClose }) {
     const [nm, setNm] = useState("");
     const rename = (id, v) => setTeam((t) => ({ ...t, roster: t.roster.map((p) => (p.id === id ? { ...p, name: v.toUpperCase() } : p)) }));
-    const remove = (id) => setTeam((t) => {
-      const depth = {}; POSITIONS.forEach((q) => (depth[q] = (t.depth[q] || []).filter((x) => x !== id)));
-      return { ...t, roster: t.roster.filter((p) => p.id !== id), depth };
-    });
+    const upcoming = (fn) => S.games.forEach((gm) => { if (gm.status !== "final") setGame(gm.id, fn); });
+    const without = (o, id) => { const n = { ...(o || {}) }; delete n[id]; return n; };
+    const leave = (id) => {
+      setTeam((t) => C.leaveTeam(t, id));
+      upcoming((x) => ({ ...x, battingOrder: x.battingOrder.filter((y) => y !== id), plan: without(x.plan, id), out: without(x.out, id) }));
+    };
+    const bringBack = (p) => {
+      setTeam((t) => C.rejoinTeam(t, p));
+      upcoming((x) => ({ ...x, battingOrder: x.battingOrder.includes(p.id) ? x.battingOrder : [...x.battingOrder, p.id], plan: { ...x.plan, [p.id]: [] } }));
+    };
+    const erase = (id) => setTeam((t) => ({ ...t, former: (t.former || []).filter((p) => p.id !== id) }));
+    // only a kid with no stats and no finished games can be deleted for good (a typo, say)
+    const inBox = (gm, id) => !!gm.box && (gm.box.batting || []).some((b) => b.id === id);
+    const hasStats = (id) => ((stats && stats.seasons) || []).some((se) => (se.show || {})[id] || (se.games || []).some((gm) => inBox(gm, id)))
+      || S.games.some((gm) => inBox(gm, id) || (gm.status === "final" && (gm.battingOrder || []).includes(id)));
     const add = () => {
       if (!nm.trim()) return;
       const p = { id: C.uid(), name: nm.trim().toUpperCase() };
@@ -1601,15 +1614,20 @@
         <div className="dim small" style=${{ marginTop: 10 }}>${A.isEditor ? "You're signed in. Close this and tap Create the Crusaders roster." : "Once a coach signs in and creates the roster, the team settings show here."}</div>
       <//>`;
     }
+    const left = C.formerPlayers(team, stats);
     return html`<${Sheet} title="Setup" onClose=${onClose} tall>
       <${SignIn} A=${A} />
       <${Field} label="Team name"><input value=${team.name} onChange=${(e) => setTeam((t) => ({ ...t, name: e.target.value.toUpperCase() }))} /><//>
       <div className="sec-t">Roster</div>
       <div className="list">
-        ${team.roster.map((p) => html`<div key=${p.id} className="row"><input value=${p.name} onChange=${(e) => rename(p.id, e.target.value)} style=${{ flex: 1 }} /><button className="xb" onClick=${() => remove(p.id)}>✕</button></div>`)}
+        ${team.roster.map((p) => html`<div key=${p.id} className="row"><input value=${p.name} onChange=${(e) => rename(p.id, e.target.value)} style=${{ flex: 1 }} /><button className="chip sm" onClick=${() => leave(p.id)}>Left team</button></div>`)}
         <div className="row"><input value=${nm} onChange=${(e) => setNm(e.target.value)} placeholder="Add player" style=${{ flex: 1 }} /><button className="chip sm green" onClick=${add}>Add</button></div>
       </div>
-      <div className="dim small" style=${{ marginTop: 8 }}>Positions each kid can play are set on the Depth tab.</div>
+      <div className="dim small" style=${{ marginTop: 8 }}>Positions each kid can play are set on the Depth tab. <b>Left team</b> takes a kid out of lineups and the depth chart but keeps his stats.</div>
+      ${left.length ? html`<div className="sec-t">Left the team</div>
+      <div className="list">
+        ${left.map((p) => html`<div key=${p.id} className="row" style=${{ padding: "4px 0" }}><span className="dim" style=${{ flex: 1, fontWeight: 700 }}>${p.name}</span><button className="chip sm" onClick=${() => bringBack(p)}>Bring back</button>${hasStats(p.id) ? null : html`<button className="xb" aria-label="Delete" onClick=${() => erase(p.id)}>✕</button>`}</div>`)}
+      </div>` : null}
       <${Chip} onClick=${() => setSheet("stats")} style=${{ width: "100%", marginTop: 12, padding: 11 }}>GameChanger stats<//>
     <//>`;
   }

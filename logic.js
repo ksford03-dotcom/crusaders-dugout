@@ -88,15 +88,48 @@
       const list = (t.depth && Array.isArray(t.depth[pos])) ? t.depth[pos] : roster.map((p) => p.id);
       depth[pos] = list.filter((id) => roster.some((p) => p.id === id));
     });
+    const former = Array.isArray(t.former) ? t.former.filter((p) => p && p.id && p.name && !roster.some((x) => x.id === p.id)) : [];
     return {
       name: t.name || "CRUSADERS",
       roster,
+      former,
       depth,
       order: Array.isArray(t.order) ? t.order : [],
       activeId: t.activeId || null,
       gcCalendarUrl: t.gcCalendarUrl || "",
     };
   }
+  /* ---- kids who left the team ----
+     team.roster is the current team, so lineups never see anyone else. team.former keeps
+     the names of kids who left. Anyone with saved stats who is on neither list still gets
+     his name from the stats, so a player can't turn into "?". */
+  const isGuestId = (id) => String(id).startsWith("guest:");
+  function formerPlayers(team, stats) {
+    const out = [...(team.former || [])], seen = new Set([...team.roster, ...out].map((p) => p.id));
+    ((stats && stats.seasons) || []).forEach((se) => Object.keys(se.show || {}).forEach((id) => {
+      const s = se.show[id];
+      if (seen.has(id) || isGuestId(id) || !s || !s.Name) return;
+      seen.add(id); out.push({ id, name: `${String(s.Name).trim().split(/\s+/)[0].toUpperCase()}${s.Number ? " - " + s.Number : ""}` });
+    }));
+    return out;
+  }
+  const everyone = (team, stats) => [...team.roster, ...formerPlayers(team, stats)];
+  const hasLeft = (team, id) => !isGuestId(id) && !team.roster.some((p) => p.id === id);
+  const playerName = (team, stats, id) => (everyone(team, stats).find((p) => p.id === id) || {}).name || "Former player";
+  function leaveTeam(t, id) {
+    const p = t.roster.find((x) => x.id === id);
+    if (!p) return t;
+    const depth = {}, pos = [];
+    POSITIONS.forEach((q) => { const l = t.depth[q] || []; if (l.includes(id)) pos.push(q); depth[q] = l.filter((x) => x !== id); });
+    return { ...t, roster: t.roster.filter((x) => x.id !== id), former: [...(t.former || []).filter((x) => x.id !== id), { id, name: p.name, pos }], depth };
+  }
+  function rejoinTeam(t, p) {
+    if (t.roster.some((x) => x.id === p.id)) return t;
+    const depth = {};
+    POSITIONS.forEach((q) => { const l = t.depth[q] || []; depth[q] = !p.pos || p.pos.includes(q) ? [...l.filter((x) => x !== p.id), p.id] : l; });
+    return { ...t, roster: [...t.roster, { id: p.id, name: p.name }], former: (t.former || []).filter((x) => x.id !== p.id), depth };
+  }
+
   function normalizeGame(g) {
     if (!g || !g.id) return null;
     return makeGame({ ...g, plan: g.plan || {}, out: g.out || {}, battingOrder: g.battingOrder || [] });
@@ -918,7 +951,7 @@
     enforceUnique, enforceUniqueGame, setPosIn, copyInning, copyForward, addInningCopy, dropInning,
     fillInning, autoRotate, addInning, candidates, nextUp, coverSpot, setOutIn, bringInTo,
     inningAudit, gameStatus, seasonBenchSeed, resultOf, record, moveInList, lineupText, orderedRoster,
-    parseICS, classifyEvent, planImport, fmtTime, parseCSV, parseGcStats, matchStatsToRoster, SHOW_COLS, PITCH_COLS, insights, gameForInsights, seasonOf, kindOf, allResults, seasonLabels, sumBatting, sumPitching, parseBoxScore, boxForUs, matchPitcher, splitRuns, parseExtras, battingLines,
+    parseICS, classifyEvent, planImport, fmtTime, parseCSV, parseGcStats, matchStatsToRoster, SHOW_COLS, PITCH_COLS, insights, gameForInsights, seasonOf, kindOf, allResults, seasonLabels, sumBatting, sumPitching, parseBoxScore, boxForUs, formerPlayers, everyone, hasLeft, playerName, leaveTeam, rejoinTeam, matchPitcher, splitRuns, parseExtras, battingLines,
   };
   root.CRU = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;

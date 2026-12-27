@@ -374,7 +374,8 @@
   }
 
   /* ---------------- takeaways: the few things a coach should act on ---------------- */
-  function takeaways(games, nameOf, ratings) {
+  function takeaways(games, nameOf, ratings, gone) {
+    const here = (id) => !(gone && gone(id));   // advice is only for kids still on the team
     const T = team(games), out = [];
     if (games.length < 3) return out;
     const f1 = (x) => x.toFixed(1), pct = (x) => `${Math.round(x * 100)}%`;
@@ -406,7 +407,7 @@
       out.push({ tag: "Pitching", tone: "info", title: "Strikes decide outings",
         text: `When our pitcher threw 60%+ strikes: ${f1(ss.hi.rpi)} runs per inning (${ss.hi.n} outings). Under 50%: ${f1(ss.lo.rpi)} (${ss.lo.n} outings). Pull or don't start kids who can't find the zone, even if their stuff is better.` });
     }
-    const pq = P.list.filter((x) => !isGuest(x.id) && x.ipN >= 3 && x.era != null);
+    const pq = P.list.filter((x) => !isGuest(x.id) && here(x.id) && x.ipN >= 3 && x.era != null);
     if (pq.length >= 2) {
       // regress to the staff rate with 6 innings of "average" so a short hot streak doesn't win
       const staff = sum(P.list, (x) => x.r) / Math.max(1, sum(P.list, (x) => x.ipN));
@@ -417,14 +418,14 @@
     }
     // 5. lineup bias
     const H = hitterLines(games), lc = lineupCheck(H);
-    lc.slice(0, 2).forEach((x) => out.push({ tag: "Lineup", tone: "bias", title: x.gap > 0 ? `${nameOf(x.id)} should bat higher` : `${nameOf(x.id)} is batting above his production`,
+    lc.filter((x) => here(x.id)).slice(0, 2).forEach((x) => out.push({ tag: "Lineup", tone: "bias", title: x.gap > 0 ? `${nameOf(x.id)} should bat higher` : `${nameOf(x.id)} is batting above his production`,
       text: `Ranks ${ord(x.prodRank)} in run value but has batted ${f1(x.slot)} on average (${ord(x.slotRank)} highest of the regulars).` }));
     // 6. eye test vs data
     eyeTest(H, ratings).slice(0, 2).forEach((x) => out.push({ tag: "Eye test", tone: "bias",
       title: x.diff > 0 ? `${nameOf(x.id)}'s ${x.label.toLowerCase()} may be rated high` : `${nameOf(x.id)}'s ${x.label.toLowerCase()} may be underrated`,
       text: `You rate it ${x.rating}; by ${x.what}${x.value ? ` (${x.value})` : ""} he ranks ${x.rankText} on the team, closer to a ${x.implied.toFixed(1)}. Worth a second look.` }));
     // 7. hot / cold
-    H.list.filter((x) => x.last5.pa >= 8 && x.prior.pa >= 10 && x.last5.obp != null && x.prior.obp != null)
+    H.list.filter((x) => here(x.id) && x.last5.pa >= 8 && x.prior.pa >= 10 && x.last5.obp != null && x.prior.obp != null)
       .map((x) => ({ x, d: x.last5.obp - x.prior.obp })).filter((o) => Math.abs(o.d) >= 0.2)
       .sort((a, b) => Math.abs(b.d) - Math.abs(a.d)).slice(0, 1)
       .forEach(({ x, d }) => out.push({ tag: "Trend", tone: d > 0 ? "good" : "bad", title: `${nameOf(x.id)} is ${d > 0 ? "hot" : "cold"}`,
