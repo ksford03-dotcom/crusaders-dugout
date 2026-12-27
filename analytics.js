@@ -1,4 +1,4 @@
-/* Crusaders Dugout — analytics for the Insights tab.
+/* Dugout Manager — analytics for the Insights tab.
    Pure functions over the game list (box scores), season exports and coach ratings.
    window.CRU_AN in the browser; module.exports in node (for tests). */
 (function (root) {

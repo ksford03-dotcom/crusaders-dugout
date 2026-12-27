@@ -1,4 +1,4 @@
-/* Crusaders Dugout Manager — pure game logic. No DOM, no React.
+/* Dugout Manager — pure game logic. No DOM, no React.
    Loaded by the page as a plain script (window.CRU) and by tests via require(). */
 (function (root) {
   "use strict";
@@ -9,10 +9,10 @@
   const POSITIONS = [...INFIELD, ...OUTFIELD];
   const OUT_REASONS = ["Can't make it", "Injured", "Sick", "Suspended"];
 
-  const DEFAULT_NAMES = [
-    "JACK VU", "GRAYSON", "DOMINIC", "BECKETT", "RYDER", "ZANDER",
-    "ALEX", "RILEY", "ROWAN", "EASTON", "AUGUST",
-  ];
+  const TEAM = (typeof globalThis !== "undefined" && globalThis.DM_TEAM) || {};
+  const TEAM_NAME = TEAM.name || "TEAM";
+  const LEAGUE_LIMIT = TEAM.leagueLimit == null ? null : TEAM.leagueLimit;
+  const DEFAULT_NAMES = Array.from({ length: 10 }, (_, i) => `PLAYER ${i + 1}`);
 
   const uid = () => Math.random().toString(36).slice(2, 10);
   const todayISO = () => {
@@ -55,9 +55,9 @@
       location: o.location || "",
       home: o.home == null ? null : o.home,
       gcUid: o.gcUid || null,         // ties the game to its calendar entry
-      runLimit: o.runLimit === undefined ? 7 : o.runLimit,   // runs per inning; null = no limit (tournaments)
+      runLimit: o.runLimit === undefined ? LEAGUE_LIMIT : o.runLimit,   // runs per inning; null = no limit
       slowPitcher: !!o.slowPitcher,   // facing a slow pitcher: dings hitters flagged for it
-      kind: o.kind || null,           // "league" | "tournament"; null = go by the run limit
+      kind: o.kind || null,           // "league" | "tournament"; null = see kindOf
     };
   }
 
@@ -71,7 +71,7 @@
     o = o || {};
     const roster = o.roster || DEFAULT_NAMES.map((name) => ({ id: uid(), name }));
     return {
-      name: o.name || "CRUSADERS",
+      name: o.name || TEAM_NAME,
       roster,
       depth: o.depth || defaultDepth(roster),
       order: o.order || [],            // schedule order of game ids
@@ -90,7 +90,7 @@
     });
     const former = Array.isArray(t.former) ? t.former.filter((p) => p && p.id && p.name && !roster.some((x) => x.id === p.id)) : [];
     return {
-      name: t.name || "CRUSADERS",
+      name: t.name || TEAM_NAME,
       roster,
       former,
       depth,
@@ -474,7 +474,7 @@
     const s = (ev.summary || "").trim();
     if (ev.status === "CANCELLED") return { kind: "skip", why: "cancelled" };
     if (NOT_GAME.test(s)) return { kind: "skip", why: "practice/other" };
-    const ours = new RegExp(`\\b(${[teamName || "", "crusaders?", "cru"].filter(Boolean).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\b`, "i");
+    const ours = new RegExp(`\\b(${[...[teamName || ""].filter(Boolean).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), ...(TEAM.ours || [])].join("|")})\\b`, "i");
     const clean = (x) => (x || "").replace(ours, "").replace(/\((home|away)\)/i, "").replace(/^[\s\-–:|,]+|[\s\-–:|,]+$/g, "").trim();
     const m = s.match(/^(.*?)\s*(?:\b(vs\.?|v\.)|(@)|\b(at)\b)\s*(.*)$/i);
     if (m) {
@@ -587,9 +587,12 @@
         pitching = {};
         PITCH_COLS.forEach((h) => { if (pcol[h] != null && r[pcol[h]] !== "") pitching[h] = r[pcol[h]]; });
       }
-      if (counts.pa > 0 || pitching) players.push({ number: num0, first, last, counts, show, pitching });
+      if (counts.pa > 0 || pitching) players.push({ number: num0, first, last, counts, show, pitching, fc: n(r, "FC") });
     }
     if (!players.length) return { error: "No players with plate appearances in that file." };
+    // Some scorers never use ROE and log every no-hit reach as FC: count those as reaching base
+    if (TEAM.fcAsReach && !players.some((p) => p.counts.roe > 0)) players.forEach((p) => { p.counts.roe = n0(p.fc); });
+    players.forEach((p) => delete p.fc);
     return { players, roeTracked: teamRoe > 0 };
   }
 
@@ -665,7 +668,7 @@
     return `${m >= 8 ? "Fall" : "Spring"} ${y}`;
   }
   const seasonSortKey = (label) => { const m = String(label).match(/(spring|summer|fall|winter)\s+(\d{4})/i); if (!m) return label; return m[2] + ({ winter: 0, spring: 1, summer: 2, fall: 3 })[m[1].toLowerCase()]; };
-  function kindOf(g) { return g.kind || (g.runLimit === null ? "tournament" : "league"); }
+  function kindOf(g) { return g.kind || (LEAGUE_LIMIT != null && g.runLimit === null ? "tournament" : "league"); }
 
   // every game we know a result for: this app's final games plus imported seasons' results
   function allResults(games, stats) {
@@ -748,6 +751,17 @@
       const L = lines.find((l) => Math.abs(l.y - w.y) < 3);
       if (L) L.w.push(w); else lines.push({ y: w.y, w: [w] });
     });
+    // a long team name can run into its first column header ("Ellis 9UAB", "9u-GRIP"): split it off
+    lines.forEach((l) => {
+      const has = (t) => l.w.some((w) => w.t === t);
+      if (!has("H") || !has("R") || !has("BB") || !has("SO")) return;
+      l.w = l.w.flatMap((w) => {
+        const m = w.t.match(/^(.+)(IP|AB)$/);
+        if (!m) return [w];
+        const cut = w.x1 - (w.x1 - w.x0) * 2 / w.t.length;
+        return [{ ...w, t: m[1], x1: cut }, { ...w, t: m[2], x0: cut }];
+      });
+    });
     lines.forEach((l) => l.w.sort((a, b) => a.x0 - b.x0));
     const text = (ws) => ws.map((w) => w.t).join(" ").replace(/\s+/g, " ").trim();
     let title = null, date = null, dateY = null;
@@ -782,7 +796,7 @@
     const split = (hdr[hr].x1 + hdr[hr + 1].x0) / 2;
     const leftName = text(hdr.slice(0, hdr.findIndex((w) => w.t === "IP")));
     const rightName = text(hdr.slice(hr + 1, hdr.findIndex((w, i) => i > hr && w.t === "IP")));
-    const row = /^(.*?)\s*#\s?(\d+)\s+(\d+\.\d)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$/;
+    const row = /^(.*?)\s*(?:#\s?(\d+))?\s+(\d+\.\d)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$/;
     const sides = { left: { name: leftName, pitchers: [] }, right: { name: rightName, pitchers: [] } };
     const done = { left: false, right: false };
     for (let i = hIdx + 1; i < lines.length; i++) {
@@ -794,7 +808,7 @@
         if (!t) return;
         if (/^Totals\b/i.test(t)) { done[side] = true; return; }
         const m = t.match(row);
-        if (m) sides[side].pitchers.push({ name: m[1].trim(), num: m[2], ip: m[3], h: +m[4], r: +m[5], er: +m[6], bb: +m[7], so: +m[8] });
+        if (m) sides[side].pitchers.push({ name: m[1].trim(), num: m[2] || null, ip: m[3], h: +m[4], r: +m[5], er: +m[6], bb: +m[7], so: +m[8] });
       });
     }
     // ---- batting ----
@@ -804,7 +818,7 @@
       if (bl) {
         const so = bl.w.findIndex((w) => w.t === "SO");
         const bsplit = so >= 0 && bl.w[so + 1] ? (bl.w[so].x1 + bl.w[so + 1].x0) / 2 : split;
-        const brow = /^(.*?)\s*#\s?(\d+)\s*(?:\(([^)]*)\))?\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$/;
+        const brow = /^(.*?)\s*(?:#\s?(\d+)\s*)?(?:\(([^)]*?)\)?)?\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$/;
         const st = { left: 0, right: 0 };   // 0 rows, 1 extras
         sides.left.batting = []; sides.right.batting = []; sides.left.extras = ""; sides.right.extras = "";
         for (let i = lines.indexOf(bl) + 1; i < lines.length; i++) {
@@ -815,7 +829,7 @@
             if (st[side] === 0) {
               if (/^Totals\b/i.test(t)) { st[side] = 1; return; }
               const m = t.match(brow);
-              if (m) sides[side].batting.push({ name: m[1].trim(), num: m[2], pos: (m[3] || "").trim(), ab: +m[4], r: +m[5], h: +m[6], rbi: +m[7], bb: +m[8], so: +m[9] });
+              if (m) sides[side].batting.push({ name: m[1].trim(), num: m[2] || null, pos: (m[3] || "").trim(), ab: +m[4], r: +m[5], h: +m[6], rbi: +m[7], bb: +m[8], so: +m[9] });
             } else sides[side].extras += (sides[side].extras ? " " : "") + t;
           });
         }
@@ -896,7 +910,7 @@
   }
   // which side is us, and the result from our point of view
   function boxForUs(box, teamName) {
-    const key = String(teamName || "Crusaders").split(/\s+/)[0].toLowerCase();
+    const key = String(teamName || TEAM_NAME).split(/\s+/)[0].toLowerCase();
     const isUs = (n) => String(n || "").toLowerCase().includes(key);
     const weHome = isUs(box.home) && !isUs(box.away);
     const side = isUs(box.sides.left.name) ? "left" : isUs(box.sides.right.name) ? "right" : (weHome ? "right" : "left");
@@ -908,12 +922,26 @@
       linescore: box.linescore, weHome,
     };
   }
-  // jersey number + first initial; a number match with a different initial is someone else (a guest)
+  // "Ryder Pier" / "R Pier" → "RP"
+  function initials(name) {
+    const w = String(name || "").toUpperCase().replace(/[^A-Z\s]/g, "").trim().split(/\s+/).filter(Boolean);
+    return w.length ? w[0][0] + (w.length > 1 ? w[w.length - 1][0] : "") : "";
+  }
+  // With a jersey number: number + first initial. Without one (this team's PDFs):
+  // both initials, from the stats import; failing that, a first initial only one kid has.
+  // Anyone else is a guest.
   function matchPitcher(roster, show, p) {
     const numOf = (pl) => { const m = String(pl.name).match(/(\d+)\s*$/); return (show && show[pl.id] && show[pl.id].Number) || (m ? m[1] : null); };
-    const ini = String(p.name || "").trim()[0];
-    const hit = roster.find((pl) => String(numOf(pl)) === String(p.num) && (!ini || String(pl.name).trim()[0].toUpperCase() === ini.toUpperCase()));
-    return hit ? hit.id : `guest:${p.name}`;
+    const ini = initials(p.name), first = (pl) => String(pl.name).trim()[0].toUpperCase();
+    const iniOf = (pl) => (show && show[pl.id] && show[pl.id].Ini) || "";
+    const guest = `guest:${ini.length > 1 ? ini.split("").join(". ") + "." : p.name}`;
+    let hits;
+    if (p.num) hits = roster.filter((pl) => String(numOf(pl)) === String(p.num) && (!ini || first(pl) === ini[0]));
+    else {
+      hits = roster.filter((pl) => iniOf(pl) && iniOf(pl) === ini);
+      if (!hits.length) hits = roster.filter((pl) => !iniOf(pl) && first(pl) === ini[0]);
+    }
+    return hits.length === 1 ? hits[0].id : guest;
   }
 
   /* pair export rows with roster players: first name (either way round, so
@@ -951,7 +979,7 @@
     enforceUnique, enforceUniqueGame, setPosIn, copyInning, copyForward, addInningCopy, dropInning,
     fillInning, autoRotate, addInning, candidates, nextUp, coverSpot, setOutIn, bringInTo,
     inningAudit, gameStatus, seasonBenchSeed, resultOf, record, moveInList, lineupText, orderedRoster,
-    parseICS, classifyEvent, planImport, fmtTime, parseCSV, parseGcStats, matchStatsToRoster, SHOW_COLS, PITCH_COLS, insights, gameForInsights, seasonOf, kindOf, allResults, seasonLabels, sumBatting, sumPitching, parseBoxScore, boxForUs, formerPlayers, everyone, hasLeft, playerName, leaveTeam, rejoinTeam, matchPitcher, splitRuns, parseExtras, battingLines,
+    parseICS, classifyEvent, planImport, fmtTime, parseCSV, parseGcStats, matchStatsToRoster, SHOW_COLS, PITCH_COLS, insights, gameForInsights, seasonOf, kindOf, allResults, seasonLabels, sumBatting, sumPitching, parseBoxScore, boxForUs, LEAGUE_LIMIT, initials, formerPlayers, everyone, hasLeft, playerName, leaveTeam, rejoinTeam, matchPitcher, splitRuns, parseExtras, battingLines,
   };
   root.CRU = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;

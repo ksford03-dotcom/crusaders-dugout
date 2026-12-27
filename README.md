@@ -1,3 +1,19 @@
+# Dugout Manager
+
+One app, several teams. This repository holds the app itself and is also the Crusaders' address;
+`huffman-falcons-dugout` is only a front door that opens the same app on the Falcons.
+Don't rename or delete either repository: the coaches' links and home-screen icons point at them.
+
+- **Change the app:** edit it here and raise `DM_VERSION` in `boot.js`. Every team gets it.
+- **Team settings** (name, logo, colors, run limit): `teams.js`.
+- **Data:** one Supabase project. `team_docs` holds each team's roster, games and stats, tagged by team;
+  `team_members` lists who can edit which team. The database refuses writes across teams.
+- `setup.sql` and the `docs`, `editors` and `private_notes` tables are from the old one-team version (now read-only).
+
+---
+
+# Notes from the one-team version
+
 # Crusaders Dugout Manager
 
 Lineup, inning plan, depth chart, schedule and W-L record for the Crusaders.

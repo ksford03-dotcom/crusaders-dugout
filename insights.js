@@ -1,10 +1,10 @@
-/* Crusaders Dugout — Insights tab: a coach's dashboard over box scores and GameChanger stats. */
+/* Dugout Manager — Insights tab: a coach's dashboard over box scores and GameChanger stats. */
 (function () {
   "use strict";
   const { useState, useMemo } = React;
   const html = htm.bind(React.createElement);
   const C = window.CRU, A = window.CRU_AN;
-  const US = "#338ced", THEM = "#e76624";            // validated dark-surface categorical slots 1 and 2
+  const { US, THEM, WIN, LOSS } = window.DM_TEAM.chart;            // validated dark-surface categorical slots 1 and 2
   const f1 = (x) => (x == null || !isFinite(x) ? "–" : x.toFixed(1));
   const pct = (x) => (x == null || !isFinite(x) ? "–" : `${Math.round(x * 100)}%`);
   const fmt3 = A.fmt3, ord = A.ord;
@@ -69,12 +69,12 @@
           const m = g.us - g.them, x = pad + i * step + (step - bw) / 2, top = m >= 0 ? y(m) : mid, h = Math.max(2, Math.abs(y(m) - mid));
           return html`<g key=${i} onClick=${() => setSel(sel === i ? null : i)} style=${{ cursor: "pointer" }}>
             <rect x=${pad + i * step} y=${0} width=${step} height=${H} fill="transparent" />
-            <rect x=${x} y=${top} width=${bw} height=${h} rx="3" fill=${m >= 0 ? US : THEM} opacity=${sel == null || sel === i ? 1 : 0.35} />
+            <rect x=${x} y=${top} width=${bw} height=${h} rx="3" fill=${m >= 0 ? WIN : LOSS} opacity=${sel == null || sel === i ? 1 : 0.35} />
           </g>`;
         })}
         <polyline points=${roll.map((v, i) => `${pad + i * step + step / 2},${y(v)}`).join(" ")} fill="none" stroke="#e9ecf2" strokeWidth="2" strokeLinejoin="round" opacity=".8" />
       </svg>
-      <div className="ins-legend"><span><i style=${{ background: US }}></i>Win margin</span><span><i style=${{ background: THEM }}></i>Loss margin</span><span><i className="line"></i>5-game average</span></div>
+      <div className="ins-legend"><span><i style=${{ background: WIN }}></i>Win margin</span><span><i style=${{ background: LOSS }}></i>Loss margin</span><span><i className="line"></i>5-game average</span></div>
       ${s ? html`<div className="ins-tip">
         <b className=${s.us > s.them ? "wtxt" : "ltxt"}>${s.us > s.them ? "W" : s.us < s.them ? "L" : "T"} ${s.us}-${s.them}</b> ${s.home === false ? "@" : "vs."} ${s.opp} · ${md(s.date)}${s.kind === "tournament" ? " · T" : ""}
         ${s.box || (s.pitchers && s.pitchers.length) ? html`<button className="chip sm" onClick=${() => onOpen(s)}>Box score</button>` : null}
@@ -164,7 +164,7 @@
       ${spark.length > 2 ? html`<div><small className="dim">On-base by game</small>
         <svg viewBox=${`0 0 ${SW} ${SH}`} className="ins-spark">
           <line x1="0" x2=${SW} y1=${SH - 2 - (SH - 6) * 0.5} y2=${SH - 2 - (SH - 6) * 0.5} className="grid" />
-          ${spark.map((v, i) => html`<circle key=${i} cx=${4 + i * ((SW - 8) / Math.max(1, spark.length - 1))} cy=${SH - 3 - (SH - 6) * v} r="3" fill=${x.log[i].res === "W" ? US : THEM} />`)}
+          ${spark.map((v, i) => html`<circle key=${i} cx=${4 + i * ((SW - 8) / Math.max(1, spark.length - 1))} cy=${SH - 3 - (SH - 6) * v} r="3" fill=${x.log[i].res === "W" ? WIN : LOSS} />`)}
         </svg><small className="dim">Each dot is a game (blue win, orange loss); higher = on base more. Middle line = .500.</small></div>` : null}
       ${adv ? html`<div className="ins-adv">${[["QAB%", adv["QAB%"] != null ? Math.round(parseFloat(adv["QAB%"])) + "%" : null], ["Contact%", adv["C%"] != null ? Math.round(parseFloat(adv["C%"])) + "%" : null], ["Pitches/PA", adv["PS/PA"]], ["2-strike battles", adv["2S+3%"] != null ? Math.round(parseFloat(adv["2S+3%"])) + "%" : null], ["AVG w/ RISP", adv["BA/RISP"]]].filter((q) => q[1] != null && q[1] !== "-" && q[1] !== "").map(([k, v]) => html`<span key=${k}><small>${k}</small> <b>${v}</b></span>`)}<small className="dim"> (GameChanger season export)</small></div>` : null}
       <button className="chip sm" onClick=${() => onReport(x.id)}>📋 Report card</button>
@@ -346,7 +346,7 @@
         <div className="rc" ref=${card}>
           <div className="rc-head">
             <img src=${window.CRU_LOGO} alt="" />
-            <div><div className="rc-team">${String(team.name || "Crusaders").toUpperCase()} BASEBALL</div><div className="rc-kind">Player report · Spring 2027</div></div>
+            <div><div className="rc-team">${String(team.name || window.DM_TEAM.label).toUpperCase()} BASEBALL</div><div className="rc-kind">Player report · Spring 2027</div></div>
           </div>
           <div className="rc-name">${nameOf(id)}${num ? html` <span>#${num}</span>` : null}</div>
           <div className="rc-basis">Based on ${scope} · ${h ? `${h.g} games, ${h.pa} trips to the plate` : "no hitting games"}${pl ? ` · ${pl.ip} innings pitched` : ""}</div>
@@ -369,7 +369,7 @@
             ${[...(d ? d.focus.slice(0, 2) : []), ...(pd && pl && pl.outs >= 3 ? pd.focus.slice(0, 1).map((x) => ({ ...x, title: x.title + " (pitching)" })) : [])].slice(0, 3).map((x, i) => html`<div key=${i} className="rc-li"><span className="rc-n">${i + 1}</span><div><b>${x.title}.</b> ${x.detail}<div className="rc-how">How: ${x.how}</div></div></div>`)}
           </div>
           ${note.trim() ? html`<div className="rc-sec rc-note"><div className="rc-st">Coach's note</div><div>${note}</div></div>` : null}
-          <div className="rc-foot">Measured against Crusaders teammates · built from GameChanger stats and box scores</div>
+          <div className="rc-foot">Measured against ${window.DM_TEAM.label} teammates · built from GameChanger stats and box scores</div>
         </div>
         <button className="chip rc-back" onClick=${close}>← Back to Insights</button>
     <//>`;

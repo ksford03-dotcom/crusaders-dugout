@@ -1,4 +1,4 @@
-/* Crusaders Dugout Manager — batting order engine.
+/* Dugout Manager — batting order engine.
    GameChanger stats (regressed to the team average) → each hitter's odds per plate
    appearance → simulate thousands of games → search for the order that scores
    the most, inside the coach's rules (pins, rotation, protecting nervous hitters).
@@ -31,7 +31,7 @@
     return c;
   }
 
-  /* Team-average odds for one plate appearance. Default: the Crusaders' own
+  /* Team-average odds for one plate appearance. Fallback until 100 PA are loaded: a 10U team's
      Fall 2026 season (417 PA). Reached-on-error wasn't scored that season, so
      errors sit inside s1; the split here only steers how runners advance. */
   const BASE = { bb: 0.168, k: 0.177, roe: 0.08, s1: 0.215, s2: 0.041, s3: 0.026, hr: 0.005, out: 0.288 };
@@ -162,7 +162,7 @@
     };
   }
 
-  /* Running constants, tuned so an average Crusaders lineup reproduces the
+  /* Running constants, tuned so an average 10U lineup reproduces the
      Fall 2026 season: ~7.9 runs, ~23 PA, ~7.8 steals, ~0.9 caught/picked off
      per 4-inning game. */
   const RUN = { go2: 1.0, ok2: 0.90, go3: 0.50, ok3: 0.87, wp: 0.26, over: 0.15 };

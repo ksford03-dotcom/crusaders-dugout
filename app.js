@@ -1,4 +1,4 @@
-/* Crusaders Dugout Manager — UI. React 18 + htm (no build step). Logic lives in logic.js (window.CRU). */
+/* Dugout Manager — UI. React 18 + htm (no build step). Logic lives in logic.js (window.CRU). */
 (function () {
   "use strict";
   const { useState, useEffect, useRef, useMemo, useCallback } = React;
@@ -6,20 +6,25 @@
   const C = window.CRU;
   const { BENCH, POSITIONS, OUT_REASONS } = C;
 
-  const LS = { tab: "cru:tab", view: "cru:view" };
+  const TEAM = window.DM_TEAM, TEAMS = window.DM_TEAMS;   // the team on screen; switching teams reloads the page
+  const KEY = (id, k) => `dm${window.DM_TEST ? "test" : ""}:${id}:${k}`;
+  // tidy up what the old one-team apps left on this phone
+  try { Object.keys(localStorage).filter((x) => /^(cru|falcons|dmtest):/.test(x)).forEach((x) => localStorage.removeItem(x)); } catch (e) {}
+  const LIMIT = C.LEAGUE_LIMIT;
+  const LS = { tab: KEY(TEAM.id, "tab"), view: KEY(TEAM.id, "view") };
   const ls = {
     get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
     set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
   };
 
   /* ============================================================ */
-  /*  Shared storage (Supabase: one "docs" table, live updates)    */
+  /*  Shared storage (Supabase: one "team_docs" table, every row tagged with its team)    */
   /* ============================================================ */
   const CFG = window.CRU_CONFIG || {};
   const sb = window.supabase && CFG.url && CFG.key
     ? window.supabase.createClient(CFG.url, CFG.key, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false } })
     : null;
-  const CACHE = "cru:cache:v1";
+  const CACHE = KEY(TEAM.id, "cache:v1");
 
   function splitDocs(rows) {
     let team = null, ratings = null, stats = null; const games = [];
@@ -59,9 +64,9 @@
 
     const loadAll = useCallback(async () => {
       if (!sb) return;
-      const { data, error } = await sb.from("docs").select("path,data");
+      const { data, error } = await sb.from("team_docs").select("team_id,path,data").eq("team_id", TEAM.id);
       if (error) { console.warn("load", error); setPhase((p) => (p === "loading" ? "slow" : p)); return; }
-      const { team: t, games: gs, ratings: rt, stats: stt } = splitDocs(data || []);
+      const { team: t, games: gs, ratings: rt, stats: stt } = splitDocs((data || []).filter((r) => r.team_id === TEAM.id));
       if (!pending.current["meta/stats"]) setStatsRaw(stt || { seasons: [] });
       setTeamRaw(pending.current["meta/team"] || t);
       if (!pending.current["meta/ratings"]) setRatingsRaw(rt || {});
@@ -79,8 +84,10 @@
       let alive = true;
       const slow = setTimeout(() => { if (alive) setPhase((p) => (p === "loading" ? "slow" : p)); }, 10000);
       loadAll().then(() => clearTimeout(slow));
-      const ch = sb.channel("docs-live")
-        .on("postgres_changes", { event: "*", schema: "public", table: "docs" }, (msg) => {
+      const ch = sb.channel("docs-" + TEAM.id)
+        .on("postgres_changes", { event: "*", schema: "public", table: "team_docs", filter: "team_id=eq." + TEAM.id }, (msg) => {
+          const row = msg.eventType === "DELETE" ? msg.old : msg.new;
+          if (!row || row.team_id !== TEAM.id) return;   // deletes ignore the filter, so check here too
           const path = (msg.new && msg.new.path) || (msg.old && msg.old.path);
           if (!path || pending.current[path]) return;
           setLastSync(Date.now());
@@ -110,17 +117,30 @@
       const prev = inflight.current[path] || Promise.resolve();
       inflight.current[path] = prev.then(async () => {
         const res = data === "__delete__"
-          ? await sb.from("docs").delete().eq("path", path)
-          : await sb.from("docs").upsert({ path, data, updated_at: new Date().toISOString(), updated_by: auth.emailRef.current || null });
+          ? await sb.from("team_docs").delete().eq("team_id", TEAM.id).eq("path", path)
+          : await sb.from("team_docs").upsert({ team_id: TEAM.id, path, data, updated_at: new Date().toISOString(), updated_by: auth.emailRef.current || null }, { onConflict: "team_id,path" });
         if (pending.current[path] === data) delete pending.current[path];
         if (res.error) {
           console.warn("write failed", path, res.error);
           const m = String(res.error.message || "") + " " + String(res.error.code || "");
           setWriteBlocked(/row-level|permission|42501|JWT|401|403/i.test(m) ? "locked" : "offline");
           loadAll();
-        } else { setWriteBlocked(false); setLastSync(Date.now()); }
+          return false;
+        }
+        setWriteBlocked(false); setLastSync(Date.now());
+        return true;
       });
+      const mine = inflight.current[path];
+      mine.then(() => { if (inflight.current[path] === mine) delete inflight.current[path]; });
+      return mine;
     }, [auth.emailRef, loadAll]);
+    // save anything still waiting, before leaving for another team; false if a save failed
+    const flushAll = useCallback(async () => {
+      const paths = Object.keys(pending.current);
+      paths.forEach((p) => clearTimeout(timers.current[p]));
+      const done = await Promise.all([...paths.map((p) => flush(p)), ...Object.values(inflight.current)]);
+      return done.every((x) => x !== false);
+    }, [flush]);
 
     const queue = useCallback((path, data) => {
       pending.current[path] = data;
@@ -160,7 +180,7 @@
 
     const setRatings = useCallback((fn) => {
       const raw = typeof fn === "function" ? fn(ratingsRef.current) : fn;
-      // notes are private now (private_notes table): never write them into the public ratings doc
+      // notes are private now (team_notes table): never write them into the public ratings doc
       const next = {};
       Object.keys(raw || {}).forEach((id) => { const { notes, ...rest } = raw[id] || {}; next[id] = rest; });
       ratingsRef.current = next;
@@ -173,7 +193,7 @@
       setStatsRaw(next); queue("meta/stats", next);
     }, [queue]);
 
-    return { phase, writeBlocked, team, games, ratings, stats, lastSync, setTeam, setGame, addGameDoc, deleteGameDoc, setRatings, setStats, reload: loadAll };
+    return { flushAll, phase, writeBlocked, team, games, ratings, stats, lastSync, setTeam, setGame, addGameDoc, deleteGameDoc, setRatings, setStats, reload: loadAll };
   }
 
   /* ============================================================ */
@@ -182,15 +202,18 @@
   function useAuth() {
     const [email, setEmail] = useState(null);
     const [isEditor, setIsEditor] = useState(false);
+    const [teams, setTeams] = useState([]);   // teams this coach can edit
     const [ready, setReady] = useState(!sb);
     const emailRef = useRef(null);
 
     const check = useCallback(async (session) => {
       const e = session && session.user ? session.user.email : null;
       setEmail(e); emailRef.current = e;
-      if (!e) { setIsEditor(false); setReady(true); return; }
-      const { data, error } = await sb.rpc("is_editor");
-      setIsEditor(!error && data === true);
+      if (!e) { setIsEditor(false); setTeams([]); setReady(true); return; }
+      const { data, error } = await sb.rpc("my_teams");
+      const mine = error ? [] : (data || []).map((t) => t.id);
+      setTeams(mine.filter((id) => TEAMS[id]));
+      setIsEditor(mine.includes(TEAM.id));
       setReady(true);
     }, []);
 
@@ -210,11 +233,11 @@
       return error ? error.message : null;
     };
     const signOut = async () => { await sb.auth.signOut(); };
-    return { email, isEditor, ready, emailRef, signIn, changePassword, signOut };
+    return { email, isEditor, teams, ready, emailRef, signIn, changePassword, signOut };
   }
 
 
-  /* Private notes: one row per signed-in coach, readable only by that coach (RLS on private_notes) */
+  /* Private notes: one row per signed-in coach, readable only by that coach per team (RLS on team_notes) */
   function useNotes(A) {
     const [notes, setNotesRaw] = useState({});
     const [loaded, setLoaded] = useState(false);
@@ -223,23 +246,31 @@
       setNotesRaw({}); latest.current = {}; setLoaded(false);
       if (!sb || !A.email) return;
       let off = false;
-      sb.from("private_notes").select("data").maybeSingle().then(({ data, error }) => {
+      sb.from("team_notes").select("data").eq("team_id", TEAM.id).maybeSingle().then(({ data, error }) => {
         if (off || error) return;
         const d = (data && data.data && data.data.players) || {};
         latest.current = d; setNotesRaw(d); setLoaded(true);
       });
       return () => { off = true; };
     }, [A.email]);
+    const dirty = useRef(false);
+    const saveNow = useCallback(async () => {
+      clearTimeout(timer.current);
+      if (!dirty.current) return true;
+      dirty.current = false;
+      const { error } = await sb.from("team_notes").upsert({ team_id: TEAM.id, owner: A.emailRef.current, data: { players: latest.current }, updated_at: new Date().toISOString() }, { onConflict: "team_id,owner" });
+      if (error) dirty.current = true;
+      return !error;
+    }, [A.emailRef]);
     const setNote = useCallback((pid, text) => {
       const next = { ...latest.current, [pid]: text };
       if (!text) delete next[pid];
       latest.current = next; setNotesRaw(next);
       clearTimeout(timer.current);
-      timer.current = setTimeout(() => {
-        sb.from("private_notes").upsert({ owner: A.emailRef.current, data: { players: latest.current }, updated_at: new Date().toISOString() });
-      }, 700);
+      dirty.current = true;
+      timer.current = setTimeout(saveNow, 700);
     }, [A.emailRef]);
-    return { notes, setNote, notesOn: !!A.email && loaded };
+    return { notes, setNote, saveNotes: saveNow, notesOn: !!A.email && loaded };
   }
 
   /* ============================================================ */
@@ -355,7 +386,7 @@
         battingOrder: src ? src.battingOrder.slice() : g ? g.battingOrder.slice() : team.roster.map((p) => p.id),
         plan: src ? JSON.parse(JSON.stringify(src.plan)) : {},
         out: src ? { ...src.out } : {},
-        runLimit: o.runLimit !== undefined ? o.runLimit : src ? src.runLimit : 7,
+        runLimit: o.runLimit !== undefined ? o.runLimit : src ? src.runLimit : LIMIT,
         kind: o.kind || (src && src.kind) || null,
       });
       if (o.extra) Object.assign(gm, o.extra);
@@ -379,15 +410,15 @@
     }));
 
 
-    const ctx = { S, A, team, games, ordered, g, canEdit, setGame, setTeam, setActive, addGame, removeGame, moveGame, say, setSheet, view, setView, ratings: {}, setRatings, stats: S.stats || { seasons: [] }, setStats, notes: N.notes, setNote: N.setNote, notesOn: N.notesOn };
+    const ctx = { tab, saveNotes: N.saveNotes, S, A, team, games, ordered, g, canEdit, setGame, setTeam, setActive, addGame, removeGame, moveGame, say, setSheet, view, setView, ratings: {}, setRatings, stats: S.stats || { seasons: [] }, setStats, notes: N.notes, setNote: N.setNote, notesOn: N.notesOn };
 
     /* ---- screens that replace the app ---- */
     let body;
     if (S.phase === "nodb") body = html`<${Notice} title="Couldn't start">The database library didn't load. Check your signal and reopen the app. If it keeps happening, the setup in config.js needs a look.<//>`;
     else if (S.phase === "loading") body = html`<${Notice} title="Loading the lineup…">Pulling the shared lineup.<//>`;
     else if (S.phase === "slow" && !team) body = html`<${Notice} title="Still loading">The shared lineup hasn't answered yet. Check your signal and give it a moment.<//>`;
-    else if (!team) body = html`<${Notice} title="No roster yet">${!canEdit ? html`<div>An editor needs to set up the roster first.</div><div style=${{ marginTop: 12 }}><${Chip} kind="blue" onClick=${() => setSheet("setup")}>Sign in<//></div>` : html`<${Chip} kind="blue" onClick=${guard(() => { const t = C.makeTeam(); const gm = C.makeGame({ battingOrder: t.roster.map((p) => p.id) }); t.order = [gm.id]; t.activeId = gm.id; S.setTeam(t); S.addGameDoc(gm); })}>Create the Crusaders roster<//>`}<//>`;
-    else if (!g) body = html`<${Notice} title="No games scheduled">${html`<${Chip} kind="blue" onClick=${() => addGame({})}>Add the first game<//>`}<//>`;
+    else if (!team) body = html`<${Notice} title="No roster yet">${!canEdit ? html`<div>An editor needs to set up the roster first.</div><div style=${{ marginTop: 12 }}><${Chip} kind="blue" onClick=${() => setSheet("setup")}>Sign in<//></div>` : html`<${Chip} kind="blue" onClick=${guard(() => { const t = C.makeTeam(); const gm = C.makeGame({ battingOrder: t.roster.map((p) => p.id) }); t.order = [gm.id]; t.activeId = gm.id; S.setTeam(t); S.addGameDoc(gm); })}>Create the ${TEAM.label} roster<//>`}<//>`;
+    else if (!g && !["sched", "insights", "season", "stats"].includes(tab)) body = html`<${Notice} title="No games scheduled">${html`<${Chip} kind="blue" onClick=${() => addGame({})}>Add the first game<//>`}<//>`;
     else {
       body = tab === "game" ? html`<${Dugout} ...${ctx} />`
         : tab === "plan" ? html`<${Plan} ...${ctx} />`
@@ -403,6 +434,7 @@
         <${Header} ...${ctx} note=${note} />
         <main className=${"main" + (tab === "season" || tab === "insights" ? " scroll" : "")}>${body}</main>
         <${TabBar} tab=${tab} setTab=${setTab} />
+        ${sheet === "teams" && html`<${TeamsSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "setup" && html`<${SetupSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "card" && g && html`<${CardSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet && sheet.avail && html`<${AvailabilitySheet} ...${ctx} gm=${games.find((x) => x.id === sheet.avail)} onClose=${() => setSheet(null)} />`}
@@ -423,13 +455,14 @@
   /*  Header + tabs                                                */
   /* ============================================================ */
   function Header({ team, g, S, A, note, setSheet }) {
-    const name = (team && team.name) || "CRUSADERS";
+    const name = (team && team.name) || TEAM.name;
     const ago = (t) => { if (!t) return ""; const n = Math.round((Date.now() - t) / 1000); return n < 5 ? "just now" : n < 60 ? n + "s" : Math.round(n / 60) + "m"; };
     return html`<header className="hdr">
       <img src=${window.CRU_LOGO} alt="" className="crest" />
       <div className="hdr-mid">
-        <div className="hdr-1"><span className="team">${name}</span><span className="appname">Dugout Manager</span></div>
+        <div className="hdr-1">${A.teams.length > 1 ? html`<button className="teambtn" aria-label="Switch team" onClick=${() => setSheet("teams")}><span className="team">${name}</span><span className="caret">▼</span></button>` : html`<span className="team">${name}</span>`}${window.DM_TEST ? null : html`<span className="appname">Dugout Manager</span>`}</div>
         <div className="hdr-2">
+          ${window.DM_TEST ? html`<span className="testtag">TEST</span>` : null}
           ${g ? html`<span>${g.opponent ? (g.home === false ? "@ " : "vs ") + g.opponent : "No opponent"} · ${C.pretty(g.date)}${g.time ? " " + C.fmtTime(g.time) : ""}${g.status === "final" ? " · final" : ""}</span>` : null}
           ${note ? html`<span className="note">${note}</span>` : html`<span className=${"dot " + S.phase}></span>`}
           ${S.lastSync && !note ? html`<span className="dim">${ago(S.lastSync)}</span>` : null}
@@ -439,6 +472,24 @@
       <button className="hbtn" onClick=${() => setSheet("card")}>Card</button>
       <button className="hbtn" onClick=${() => setSheet("setup")}>Setup</button>
     </header>`;
+  }
+
+  function TeamsSheet({ A, S, saveNotes, tab, say, onClose }) {
+    const [busy, setBusy] = useState(null);
+    const go = async (id) => {
+      if (id === TEAM.id) { onClose(); return; }
+      setBusy(id);
+      const ok = (await Promise.all([S.flushAll(), saveNotes()])).every((x) => x !== false);
+      if (!ok) { setBusy(null); say("Your last change didn't save, so you're still on " + TEAM.label + ". Check your signal and try again.", 4000); onClose(); return; }
+      ls.set(KEY(id, "tab"), tab);
+      // a fresh page per team: nothing from this team stays in memory
+      const u = new URL(location.href); u.searchParams.set("team", id); u.hash = "";
+      location.replace(u.toString());
+    };
+    return html`<${Sheet} title="Your teams" onClose=${onClose}>
+      ${A.teams.map((id) => html`<button key=${id} className=${"teamrow" + (id === TEAM.id ? " on" : "")} disabled=${!!busy} onClick=${() => go(id)}>
+        <img src=${TEAMS[id].logo} alt="" /><span>${TEAMS[id].label}</span><small>${busy === id ? "Opening…" : id === TEAM.id ? "On screen" : ""}</small></button>`)}
+    <//>`;
   }
 
   function TabBar({ tab, setTab }) {
@@ -734,8 +785,8 @@
     return html`<${Sheet} title="Game details" onClose=${onClose}>
       <${Field} label="Opponent"><input value=${gm.opponent} onChange=${(e) => setGame(gm.id, (x) => ({ ...x, opponent: e.target.value }))} placeholder="Opponent or tournament" /><//>
       <${Field} label="Date"><input type="date" value=${gm.date} onChange=${(e) => setGame(gm.id, (x) => ({ ...x, date: e.target.value }))} /><//>
-      <${Field} label="Game type"><div className="seg">${[["league", "League"], ["tournament", "Tournament"]].map(([v, l]) => html`<button key=${v} className=${"segb" + (C.kindOf(gm) === v ? " on" : "")} onClick=${() => setGame(gm.id, (x) => ({ ...x, kind: v, runLimit: v === "tournament" ? null : 7 }))}>${l}</button>`)}</div><//>
-      <${Field} label="Run limit per inning"><div className="seg">${[[7, "7 (league)"], [null, "None"], [5, "5"], [10, "10"]].map(([v, l]) => html`<button key=${l} className=${"segb" + ((gm.runLimit === undefined ? 7 : gm.runLimit) === v ? " on" : "")} onClick=${() => setGame(gm.id, (x) => ({ ...x, runLimit: v }))}>${l}</button>`)}</div><//>
+      <${Field} label="Game type"><div className="seg">${[["league", "League"], ["tournament", "Tournament"]].map(([v, l]) => html`<button key=${v} className=${"segb" + (C.kindOf(gm) === v ? " on" : "")} onClick=${() => setGame(gm.id, (x) => ({ ...x, kind: v, runLimit: LIMIT == null ? x.runLimit : v === "tournament" ? null : LIMIT }))}>${l}</button>`)}</div><//>
+      <${Field} label="Run limit per inning"><div className="seg">${(LIMIT == null ? [[null, "None"], [5, "5"], [7, "7"], [10, "10"]] : [[LIMIT, LIMIT + " (league)"], [null, "None"], ...[5, 7, 10].filter((x) => x !== LIMIT).map((x) => [x, String(x)])]).map(([v, l]) => html`<button key=${l} className=${"segb" + ((gm.runLimit === undefined ? LIMIT : gm.runLimit) === v ? " on" : "")} onClick=${() => setGame(gm.id, (x) => ({ ...x, runLimit: v }))}>${l}</button>`)}</div><//>
       <${Chip} on=${gm.slowPitcher} onClick=${() => setGame(gm.id, (x) => ({ ...x, slowPitcher: !x.slowPitcher }))} style=${{ width: "100%", justifyContent: "flex-start", marginTop: 4 }}>${gm.slowPitcher ? "✓ " : ""}Facing a slow pitcher<//>
       <${Field} label="Innings planned"><div className="seg">${[3, 4, 5, 6, 7].map((n) => html`<button key=${n} className=${"segb" + (gm.innings === n ? " on" : "")} onClick=${() => setGame(gm.id, (x) => { let y = x; while (y.innings > n) y = C.dropInning(y); return { ...y, innings: n }; })}>${n}</button>`)}</div><//>
     <//>`;
@@ -745,7 +796,7 @@
     const [d, setD] = useState({ opponent: "", date: g ? C.addDays(g.date, 7) : C.todayISO(), count: 1, copy: true, tourney: false });
     const go = () => {
       const n = Math.max(1, Math.min(6, d.count));
-      for (let k = 0; k < n; k++) addGame({ opponent: n === 1 ? d.opponent : `${d.opponent || "Game"} ${k + 1}`, date: d.date, copyFrom: d.copy && g ? g.id : null, activate: k === 0, runLimit: d.tourney ? null : 7, kind: d.tourney ? "tournament" : "league" });
+      for (let k = 0; k < n; k++) addGame({ opponent: n === 1 ? d.opponent : `${d.opponent || "Game"} ${k + 1}`, date: d.date, copyFrom: d.copy && g ? g.id : null, activate: k === 0, runLimit: d.tourney ? null : LIMIT, kind: d.tourney ? "tournament" : "league" });
       onClose();
     };
     return html`<${Sheet} title="Add games" onClose=${onClose}>
@@ -753,7 +804,7 @@
       <${Field} label="Date"><input type="date" value=${d.date} onChange=${(e) => setD({ ...d, date: e.target.value })} /><//>
       <${Field} label="How many"><div className="seg">${[1, 2, 3, 4, 5].map((n) => html`<button key=${n} className=${"segb" + (d.count === n ? " on" : "")} onClick=${() => setD({ ...d, count: n })}>${n}</button>`)}</div><//>
       <${Chip} on=${d.copy} onClick=${() => setD({ ...d, copy: !d.copy })} style=${{ width: "100%", justifyContent: "flex-start", marginTop: 8 }}>${d.copy ? "✓ " : ""}Start each from the current game's plan<//>
-      <${Chip} on=${d.tourney} onClick=${() => setD({ ...d, tourney: !d.tourney })} style=${{ width: "100%", justifyContent: "flex-start", marginTop: 8 }}>${d.tourney ? "✓ " : ""}Tournament (no run limit)<//>
+      <${Chip} on=${d.tourney} onClick=${() => setD({ ...d, tourney: !d.tourney })} style=${{ width: "100%", justifyContent: "flex-start", marginTop: 8 }}>${d.tourney ? "✓ " : ""}${LIMIT == null ? "Tournament game" : "Tournament (no run limit)"}<//>
       <${Chip} kind="blue" onClick=${go} style=${{ width: "100%", marginTop: 12, padding: 12 }}>Add to schedule<//>
     <//>`;
   }
@@ -893,7 +944,7 @@
 
   function SuggestSheet({ team, g, ordered, stats, setGame, canEdit, say, onClose }) {
     const [rotate, setRotate] = useState(true);
-    const [style, setStyle] = useState(() => { try { return localStorage.getItem("cru:lineupStyle") || "balanced"; } catch (e) { return "balanced"; } });
+    const [style, setStyle] = useState(() => { try { return localStorage.getItem(KEY(TEAM.id, "lineupStyle")) || "balanced"; } catch (e) { return "balanced"; } });
     const [pins, setPins] = useState({});
     const [choosing, setChoosing] = useState(null);   // kid whose spot picker is open
     const [busy, setBusy] = useState(true);
@@ -910,13 +961,13 @@
       setBusy(true); setProgress(0);
       (async () => {
         await new Promise((r) => setTimeout(r, 30));
-        const r = await L.recommend(players, {}, { innings: g.innings, runLimit: g.runLimit === undefined ? 7 : g.runLimit },
+        const r = await L.recommend(players, {}, { innings: g.innings, runLimit: g.runLimit === undefined ? LIMIT : g.runLimit },
           { pins, rotate, style, pastGames: past, seasons: stats.seasons || [] }, { onProgress: (x) => { if (run.current === me) setProgress(x); } });
         if (run.current !== me) return;
         setRes(r); setBusy(false);
       })();
     }, [rotate, style, JSON.stringify(pins), g.runLimit, g.innings]); // eslint-disable-line
-    const pickStyle = (v) => { setStyle(v); try { localStorage.setItem("cru:lineupStyle", v); } catch (e) {} };
+    const pickStyle = (v) => { setStyle(v); try { localStorage.setItem(KEY(TEAM.id, "lineupStyle"), v); } catch (e) {} };
 
     const togglePin = (id, slot) => setPins((p) => { const n = { ...p }; if (n[id] === slot) delete n[id]; else { Object.keys(n).forEach((k) => { if (n[k] === slot) delete n[k]; }); n[id] = slot; } return n; });
     const use = () => {
@@ -935,7 +986,7 @@
         : html`<b>About the same as your current order</b> (${f2(res.runs.suggested)} vs ${f2(res.runs.current)} projected). Small differences here are noise.`;
     }
     const diff = res ? res.runs.other - res.runs.suggested : 0;
-    const limit = g.runLimit === undefined ? 7 : g.runLimit;
+    const limit = g.runLimit === undefined ? LIMIT : g.runLimit;
 
     return html`<${Sheet} title="Suggested batting order" onClose=${onClose} tall>
       <div className="ins-seg" style=${{ marginBottom: 6 }}>
@@ -1010,7 +1061,7 @@
       draft.pairs.forEach((x) => {
         if (!x.choice) return;
         if (x.row.counts.pa > 0) players[x.choice] = x.row.counts;
-        show[x.choice] = { ...x.row.show, Number: x.row.number, Name: `${x.row.first} ${x.row.last}`.trim() };
+        show[x.choice] = { ...x.row.show, Number: x.row.number, Name: TEAM.firstNamesOnly ? x.row.first : `${x.row.first} ${x.row.last}`.trim(), Ini: C.initials(`${x.row.first} ${x.row.last}`) };
         if (x.row.pitching) pitch[x.choice] = x.row.pitching;
       });
       const season = { id, label, weight: draft.current ? 1 : 0.7, roeTracked: draft.parsed.roeTracked, importedAt: new Date().toISOString(), players, show, pitch };
@@ -1178,12 +1229,12 @@
       const res = { us: d.us, them: d.them, home: d.home, pitchers, starter: pitchers[0] ? pitchers[0].id : null, box: { batting, linescore: d.linescore, weHome: d.weHome } };
       if (d.target.startsWith("app:")) {
         const id = d.target.slice(4);
-        setGame(id, (x) => ({ ...x, ...res, status: "final", kind: d.kind, runLimit: d.kind === "tournament" ? null : (x.runLimit === null ? 7 : x.runLimit), opponent: x.opponent || d.opponent }));
+        setGame(id, (x) => ({ ...x, ...res, status: "final", kind: d.kind, runLimit: LIMIT == null ? x.runLimit : d.kind === "tournament" ? null : (x.runLimit === null ? LIMIT : x.runLimit), opponent: x.opponent || d.opponent }));
       } else if (d.target.startsWith("hist:")) {
         const [, sid, idx] = d.target.split(":");
         setStats((st) => ({ ...st, seasons: st.seasons.map((se) => (se.id !== sid ? se : { ...se, games: se.games.map((x, j) => (j === +idx ? { ...x, ...res, kind: d.kind } : x)) })) }));
       } else {
-        addGame({ opponent: d.opponent, date: d.date, activate: false, kind: d.kind, runLimit: d.kind === "tournament" ? null : 7,
+        addGame({ opponent: d.opponent, date: d.date, activate: false, kind: d.kind, runLimit: d.kind === "tournament" ? null : LIMIT,
           extra: { ...res, status: "final" } });
       }
       say(`Box score saved: ${d.us > d.them ? "W" : d.us < d.them ? "L" : "T"} ${d.us}-${d.them} ${d.home ? "vs." : "@"} ${d.opponent}`);
@@ -1202,7 +1253,7 @@
         <div className="dim small">${C.pretty(d.date)}</div>
         <div className="sec-t">Our pitchers</div>
         ${d.rows.map((p, i) => html`<div key=${i} className="insrow" style=${{ gridTemplateColumns: "1fr auto" }}>
-          <span className="small">${p.name} #${p.num} · ${p.ip} IP, ${p.r} R (${p.er} ER), ${p.bb} BB, ${p.so} K${i === 0 ? " · starter" : ""}</span>
+          <span className="small">${p.name}${p.num ? " #" + p.num : ""} · ${p.ip} IP, ${p.r} R (${p.er} ER), ${p.bb} BB, ${p.so} K${i === 0 ? " · starter" : ""}</span>
           <select value=${p.id} onChange=${(e) => setRow(i, e.target.value)}>
             ${C.everyone(team, stats).map((pl) => html`<option key=${pl.id} value=${pl.id}>${pl.name}${C.hasLeft(team, pl.id) ? " (left)" : ""}</option>`)}
             <option value=${"guest:" + p.name}>${p.name} (guest)</option>
@@ -1509,7 +1560,7 @@
           const res = C.resultOf(gm);
           return html`<div key=${gm.id} className=${"srow" + (gm.status === "final" ? " fin" : "")}>
             <button className="sname" onClick=${() => setActive(gm.id)}><b>${gm.opponent || "Unnamed opponent"}</b><small>${C.pretty(gm.date)}${C.kindOf(gm) === "tournament" ? " · Tournament" : ""}</small></button>
-            <label className="score"><small>Cru</small><input type="number" inputMode="numeric" min="0" max="99" value=${gm.us == null ? "" : gm.us} onChange=${(e) => setGame(gm.id, (x) => ({ ...x, us: num(e.target.value) }))} /></label>
+            <label className="score"><small>${TEAM.us}</small><input type="number" inputMode="numeric" min="0" max="99" value=${gm.us == null ? "" : gm.us} onChange=${(e) => setGame(gm.id, (x) => ({ ...x, us: num(e.target.value) }))} /></label>
             <label className="score"><small>Them</small><input type="number" inputMode="numeric" min="0" max="99" value=${gm.them == null ? "" : gm.them} onChange=${(e) => setGame(gm.id, (x) => ({ ...x, them: num(e.target.value) }))} /></label>
             <button className=${"chip sm " + (gm.status === "final" ? (res === "W" ? "green" : res === "L" ? "red" : "") : "")} onClick=${() => setGame(gm.id, (x) => ({ ...x, status: x.status === "final" ? "planned" : "final" }))}>${gm.status === "final" ? (res || "Final") : "Mark final"}</button>
             ${gm.box || (gm.pitchers && gm.pitchers.length) ? html`<button className="chip sm" onClick=${() => ctx.setSheet({ game: { ...gm, opp: gm.opponent, kind: C.kindOf(gm) } })}>Stats</button>` : null}
@@ -1552,8 +1603,8 @@
         setMsg(err || "Password changed."); if (!err) { setNewPw(""); setShowChange(false); }
       };
       return html`<div className=${"panel" + (A.isEditor ? "" : " red")}>
-        <b>${A.isEditor ? "Signed in as an editor" : "Signed in, view only"}</b>
-        <div className="dim small" style=${{ margin: "4px 0 8px" }}>${A.email}${A.isEditor ? "" : " isn't on the editors list yet. It gets added in Supabase."}</div>
+        <b>${A.isEditor ? `Signed in as a ${TEAM.label} coach` : "Signed in, view only"}</b>
+        <div className="dim small" style=${{ margin: "4px 0 8px" }}>${A.email}${A.isEditor ? "" : " isn't a coach on this team, so you can look but not change anything."}</div>
         <div className="row">
           <button className="chip sm" onClick=${() => A.signOut()}>Sign out</button>
           <button className="chip sm" onClick=${() => { setShowChange(!showChange); setMsg(""); }}>Change password</button>
@@ -1611,7 +1662,7 @@
     if (!team) {
       return html`<${Sheet} title="Setup" onClose=${onClose} tall>
         <${SignIn} A=${A} />
-        <div className="dim small" style=${{ marginTop: 10 }}>${A.isEditor ? "You're signed in. Close this and tap Create the Crusaders roster." : "Once a coach signs in and creates the roster, the team settings show here."}</div>
+        <div className="dim small" style=${{ marginTop: 10 }}>${A.isEditor ? `You're signed in. Close this and tap Create the ${TEAM.label} roster.` : "Once a coach signs in and creates the roster, the team settings show here."}</div>
       <//>`;
     }
     const left = C.formerPlayers(team, stats);
