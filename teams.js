@@ -8,6 +8,7 @@
       leagueLimit: 7,                   // runs per inning in league games; null = no limit
       fcAsReach: false,                 // true when the scorer logs every no-hit reach as FC
       firstNamesOnly: false,            // true = never save last names from a stats export
+      statsByType: true,                // player stats follow the game type buttons, added up from box scores
       chart: { US: "#338ced", THEM: "#e76624", WIN: "#338ced", LOSS: "#e76624" },
       css: { "--accent": "#2F6BE8", "--accent-rgb": "47,107,232", "--accent-soft": "#9fc6ff", "--chart": "#338ced", "--bench": "#E23B33", "--bench-rgb": "226,59,51", "--bench-text": "#E23B33",
              "--rc-head": "#0b2a6f", "--rc-deep": "#0b2a6f", "--rc-name": "#2f6be8" },
@@ -19,6 +20,7 @@
       leagueLimit: null,
       fcAsReach: true,
       firstNamesOnly: true,
+      statsByType: true,                // player stats follow the game type buttons, added up from box scores
       chart: { US: "#EF3E4F", THEM: "#8F99AB", WIN: "#3ecf7a", LOSS: "#8F99AB" },
       css: { "--accent": "#EF3E4F", "--accent-rgb": "239,62,79", "--accent-soft": "#ffb3bb", "--chart": "#EF3E4F", "--bench": "#5B6475", "--bench-rgb": "139,149,168", "--bench-text": "#A9AEB8",
              "--rc-head": "#C8102E", "--rc-deep": "#A90E27", "--rc-name": "#C8102E" },

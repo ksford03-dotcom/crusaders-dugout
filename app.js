@@ -1544,7 +1544,7 @@
       const show = {}, pitch = {};
       G.forEach((g) => { g.box.batting.forEach((b) => { show[b.id] = 1; }); (g.pitchers || []).forEach((p) => { pitch[p.id] = 1; }); });
       Object.keys(show).forEach((id) => { show[id] = C.boxBatting(G, id); }); Object.keys(pitch).forEach((id) => { const q = C.boxPitching(G, id); if (q) pitch[id] = q; else delete pitch[id]; });
-      return { id: "box:" + l, label: l === "all" ? "All seasons" : l, roeTracked: true, show, pitch, n: G.length };
+      return { id: "box:" + l, label: l === "all" ? "All seasons" : l, roeTracked: all.filter((x) => l === "all" || x.label === l).every((x) => x.roeTracked !== false), show, pitch, n: G.length };
     });
     seasons = byType ? added : [...seasons, ...added];
     const fromBox = added.length > 0, where = `${season === "all" ? "All seasons" : season}${byType ? " · " + C.kindLabel(kind) : ""}`;
@@ -1628,7 +1628,7 @@
   function ByType({ games, stats, pid, pitch }) {
     const rows = C.KINDS.map(([k, l]) => { const G = boxed(games, stats, "all", k); return [l, pitch ? C.boxPitching(G, pid) : C.boxBatting(G, pid)]; }).filter((r) => r[1]);
     const cols = pitch ? [["GP", "G"], ["IP", "IP"], ["ERA", "ERA"], ["WHIP", "WHIP"], ["SO", "K"], ["BB", "BB"]] : [["PA", "PA"], ["AVG", "AVG"], ["OBP", "OBP"], ["SLG", "SLG"], ["OPS", "OPS"], ["RBI", "RBI"]];
-    if (!rows.length) return null;
+    if (!rows.length || (rows.length < 2 && !C.OWN_KINDS)) return null;   // nothing to compare
     return html`<div style=${{ marginBottom: 10 }}><div className="sec-t">${pitch ? "Pitching" : "Hitting"} by game type</div>
       <div className="stwrap"><table className="stbl"><thead><tr><th className="stick">Games</th>${cols.map(([k, l]) => html`<th key=${k}>${l}</th>`)}</tr></thead>
         <tbody>${rows.map(([l, st]) => html`<tr key=${l}><td className="stick">${l}</td>${cols.map(([k]) => html`<td key=${k}>${st[k] === "-" ? "–" : st[k]}</td>`)}</tr>`)}</tbody></table></div></div>`;
