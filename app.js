@@ -407,7 +407,7 @@
         plan: src ? JSON.parse(JSON.stringify(src.plan)) : {},
         out: src ? { ...src.out } : {},
         runLimit: o.runLimit !== undefined ? o.runLimit : src ? src.runLimit : LIMIT,
-        kind: o.kind || (src && src.kind) || null,
+        kind: o.kind || (!o.fresh && src && src.kind) || null,
       });
       if (o.extra) Object.assign(gm, o.extra);
       S.addGameDoc(gm);
@@ -467,6 +467,7 @@
         ${sheet && sheet.avail && html`<${AvailabilitySheet} ...${ctx} gm=${games.find((x) => x.id === sheet.avail)} onClose=${() => setSheet(null)} />`}
         ${sheet && sheet.editGame && html`<${GameEditSheet} ...${ctx} gm=${games.find((x) => x.id === sheet.editGame)} onClose=${() => setSheet(null)} />`}
         ${sheet === "addGames" && html`<${AddGamesSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
+        ${sheet === "kinds" && html`<${KindsSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "gcImport" && html`<${GcImportSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "suggest" && g && html`<${SuggestSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "stats" && team && html`<${StatsSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
@@ -775,7 +776,7 @@
   function Schedule(ctx) {
     const { team, games, ordered, g, setActive, removeGame, moveGame, setGame, setSheet } = ctx;
     return html`<div className="sched">
-      <div className="row tools top"><span className="dim small grow">Tap a game to manage it.</span><${Chip} small onClick=${() => setSheet("gcImport")}>From GameChanger<//><${Chip} small kind="blue" onClick=${() => setSheet("addGames")}>Add games<//></div>
+      <div className="row tools top"><span className="dim small grow">${C.OWN_KINDS ? "" : "Tap a game to manage it."}</span>${C.OWN_KINDS ? html`<${Chip} small onClick=${() => setSheet("kinds")}>Game types<//>` : null}<${Chip} small onClick=${() => setSheet("gcImport")}>${C.OWN_KINDS ? "GameChanger" : "From GameChanger"}<//><${Chip} small kind="blue" onClick=${() => setSheet("addGames")}>Add games<//></div>
       <div className="glist">
         ${ordered.map((gm, i) => {
           const st = C.gameStatus(team, gm);
@@ -812,18 +813,34 @@
     return html`<${Sheet} title="Game details" onClose=${onClose}>
       <${Field} label="Opponent"><input value=${gm.opponent} onChange=${(e) => setGame(gm.id, (x) => ({ ...x, opponent: e.target.value }))} placeholder="Opponent or tournament" /><//>
       <${Field} label="Date"><input type="date" value=${gm.date} onChange=${(e) => setGame(gm.id, (x) => ({ ...x, date: e.target.value }))} /><//>
-      <${Field} label="Game type"><div className="seg">${[["league", "League"], ["tournament", "Tournament"]].map(([v, l]) => html`<button key=${v} className=${"segb" + (C.kindOf(gm) === v ? " on" : "")} onClick=${() => setGame(gm.id, (x) => ({ ...x, kind: v, runLimit: LIMIT == null ? x.runLimit : v === "tournament" ? null : LIMIT }))}>${l}</button>`)}</div><//>
+      <${Field} label="Game type"><div className="seg">${C.KINDS.map(([v, l]) => html`<button key=${v} className=${"segb" + (C.OWN_KINDS ? " sm" : "") + (C.kindOf(gm) === v ? " on" : "")} onClick=${() => setGame(gm.id, (x) => ({ ...x, kind: v, runLimit: LIMIT == null ? x.runLimit : v === "tournament" ? null : LIMIT }))}>${l}</button>`)}</div><//>
       <${Field} label="Run limit per inning"><div className="seg">${(LIMIT == null ? [[null, "None"], [5, "5"], [7, "7"], [10, "10"]] : [[LIMIT, LIMIT + " (league)"], [null, "None"], ...[5, 7, 10].filter((x) => x !== LIMIT).map((x) => [x, String(x)])]).map(([v, l]) => html`<button key=${l} className=${"segb" + ((gm.runLimit === undefined ? LIMIT : gm.runLimit) === v ? " on" : "")} onClick=${() => setGame(gm.id, (x) => ({ ...x, runLimit: v }))}>${l}</button>`)}</div><//>
       <${Chip} on=${gm.slowPitcher} onClick=${() => setGame(gm.id, (x) => ({ ...x, slowPitcher: !x.slowPitcher }))} style=${{ width: "100%", justifyContent: "flex-start", marginTop: 4 }}>${gm.slowPitcher ? "✓ " : ""}Facing a slow pitcher<//>
       <${Field} label="Innings planned"><div className="seg">${[3, 4, 5, 6, 7].map((n) => html`<button key=${n} className=${"segb" + (gm.innings === n ? " on" : "")} onClick=${() => setGame(gm.id, (x) => { let y = x; while (y.innings > n) y = C.dropInning(y); return { ...y, innings: n }; })}>${n}</button>`)}</div><//>
     <//>`;
   }
 
+  /* every game with its type, one tap each */
+  function KindsSheet({ ordered, setGame, canEdit, onClose }) {
+    const list = [...ordered].sort((a, b) => (a.date + (a.time || "")).localeCompare(b.date + (b.time || "")));
+    const labels = [...new Set(list.map((x) => C.seasonOf(x.date)))];
+    const [season, setSeason] = useState(() => (labels.includes(C.seasonOf(C.todayISO())) ? C.seasonOf(C.todayISO()) : labels[labels.length - 1]));
+    const shown = list.filter((x) => C.seasonOf(x.date) === season), left = shown.filter((x) => !C.kindOf(x)).length;
+    return html`<${Sheet} title="Game types" onClose=${onClose} tall>
+      ${labels.length > 1 ? html`<div className="row" style=${{ gap: 4, marginBottom: 8, flexWrap: "wrap" }}>${labels.map((l) => html`<button key=${l} className=${"chip sm" + (season === l ? " on" : "")} onClick=${() => setSeason(l)}>${l}</button>`)}</div>` : null}
+      <div className="dim small" style=${{ marginBottom: 6 }}>${left ? `${left} of ${shown.length} still to mark. ` : "All marked. "}Tap a type to set it, or tap it again to clear it.</div>
+      ${shown.map((x) => { const k = C.kindOf(x); return html`<div key=${x.id} style=${{ padding: "8px 0", borderTop: "1px solid rgba(255,255,255,.08)" }}>
+        <div style=${{ marginBottom: 5 }}><b>${x.home === false ? "@ " : "vs. "}${x.opponent || "Unnamed opponent"}</b> <span className="dim small">${C.pretty(x.date)}${x.time ? " " + C.fmtTime(x.time) : ""}</span></div>
+        <div className="row" style=${{ gap: 5, flexWrap: "wrap" }}>${C.KINDS.map(([v, l]) => html`<button key=${v} aria-pressed=${k === v} className=${"chip sm" + (k === v ? " on" : "")} disabled=${!canEdit} onClick=${() => setGame(x.id, (y) => ({ ...y, kind: k === v ? null : v }))}>${l}</button>`)}</div>
+      </div>`; })}
+    <//>`;
+  }
+
   function AddGamesSheet({ g, addGame, onClose }) {
-    const [d, setD] = useState({ opponent: "", date: g ? C.addDays(g.date, 7) : C.todayISO(), count: 1, copy: true, tourney: false });
+    const [d, setD] = useState({ opponent: "", date: g ? C.addDays(g.date, 7) : C.todayISO(), count: 1, copy: true, tourney: false, kind: null });
     const go = () => {
       const n = Math.max(1, Math.min(6, d.count));
-      for (let k = 0; k < n; k++) addGame({ opponent: n === 1 ? d.opponent : `${d.opponent || "Game"} ${k + 1}`, date: d.date, copyFrom: d.copy && g ? g.id : null, activate: k === 0, runLimit: d.tourney ? null : LIMIT, kind: d.tourney ? "tournament" : "league" });
+      for (let k = 0; k < n; k++) addGame({ opponent: n === 1 ? d.opponent : `${d.opponent || "Game"} ${k + 1}`, date: d.date, copyFrom: d.copy && g ? g.id : null, activate: k === 0, runLimit: d.tourney ? null : LIMIT, kind: C.OWN_KINDS ? d.kind : d.tourney ? "tournament" : "league", fresh: C.OWN_KINDS });
       onClose();
     };
     return html`<${Sheet} title="Add games" onClose=${onClose}>
@@ -831,7 +848,8 @@
       <${Field} label="Date"><input type="date" value=${d.date} onChange=${(e) => setD({ ...d, date: e.target.value })} /><//>
       <${Field} label="How many"><div className="seg">${[1, 2, 3, 4, 5].map((n) => html`<button key=${n} className=${"segb" + (d.count === n ? " on" : "")} onClick=${() => setD({ ...d, count: n })}>${n}</button>`)}</div><//>
       <${Chip} on=${d.copy} onClick=${() => setD({ ...d, copy: !d.copy })} style=${{ width: "100%", justifyContent: "flex-start", marginTop: 8 }}>${d.copy ? "✓ " : ""}Start each from the current game's plan<//>
-      <${Chip} on=${d.tourney} onClick=${() => setD({ ...d, tourney: !d.tourney })} style=${{ width: "100%", justifyContent: "flex-start", marginTop: 8 }}>${d.tourney ? "✓ " : ""}${LIMIT == null ? "Tournament game" : "Tournament (no run limit)"}<//>
+      ${C.OWN_KINDS ? html`<${Field} label="Game type"><div className="seg">${C.KINDS.map(([v, l]) => html`<button key=${v} className=${"segb sm" + (d.kind === v ? " on" : "")} onClick=${() => setD({ ...d, kind: d.kind === v ? null : v })}>${l}</button>`)}</div><//>`
+      : html`<${Chip} on=${d.tourney} onClick=${() => setD({ ...d, tourney: !d.tourney })} style=${{ width: "100%", justifyContent: "flex-start", marginTop: 8 }}>${d.tourney ? "✓ " : ""}${LIMIT == null ? "Tournament game" : "Tournament (no run limit)"}<//>`}
       <${Chip} kind="blue" onClick=${go} style=${{ width: "100%", marginTop: 12, padding: 12 }}>Add to schedule<//>
     <//>`;
   }
@@ -895,7 +913,7 @@
       const added = [];
       chosen.forEach((r) => {
         if (r.action === "add" || r.action === "maybe") {
-          const gm = C.makeGame({ ...fields(r), innings: base ? base.innings : C.INNINGS, battingOrder: base ? base.battingOrder.slice() : team.roster.map((p) => p.id) });
+          const gm = C.makeGame({ ...fields(r), kind: C.kindFromTitle(r.summary), innings: base ? base.innings : C.INNINGS, battingOrder: base ? base.battingOrder.slice() : team.roster.map((p) => p.id) });
           S.addGameDoc(gm); added.push(gm);
         } else if (r.action === "update" && r.matchId) {
           S.setGame(r.matchId, (x) => ({ ...x, ...fields(r) }));
@@ -1169,7 +1187,7 @@
     return html`<${Sheet} title=${`${g.home === false ? "@" : "vs."} ${g.opp || g.opponent || ""}`} onClose=${onClose} tall>
       <div className="row" style=${{ gap: 10, alignItems: "baseline", marginBottom: 6 }}>
         <span style=${{ fontSize: 22, fontWeight: 800 }} className=${res === "W" ? "wtxt" : res === "L" ? "ltxt" : ""}>${res} ${g.us}-${g.them}</span>
-        <span className="dim small">${C.pretty(g.date)}${g.kind === "tournament" ? " · Tournament" : " · League"}</span>
+        <span className="dim small">${C.pretty(g.date)}${C.OWN_KINDS ? (C.kindLabel(g.kind) ? " · " + C.kindLabel(g.kind) : "") : g.kind === "tournament" ? " · Tournament" : " · League"}</span>
       </div>
       ${ls ? html`<div className="stwrap" style=${{ marginBottom: 10 }}><table className="stbl ls">
         <thead><tr><th className="stick"></th>${ls.home.inn.map((_, i) => html`<th key=${i}>${i + 1}</th>`)}<th>R</th><th>H</th><th>E</th></tr></thead>
@@ -1239,11 +1257,11 @@
         const targets = [];
         games.filter((x) => x.date === u.date).forEach((x) => targets.push({ key: "app:" + x.id, label: `${x.opponent || "Unnamed"} (in the app)`, kind: C.kindOf(x) }));
         ((stats && stats.seasons) || []).forEach((se) => (se.games || []).forEach((x, i) => {
-          if (x.date === u.date) targets.push({ key: `hist:${se.id}:${i}`, label: `${x.opp} (${se.label}, ${x.us}-${x.them})`, kind: x.kind || "league" });
+          if (x.date === u.date) targets.push({ key: `hist:${se.id}:${i}`, label: `${x.opp} (${se.label}, ${x.us}-${x.them})`, kind: C.OWN_KINDS ? C.kindOf(x) : x.kind || "league" });
         }));
         const norm = (x) => String(x || "").toLowerCase().replace(/[^a-z0-9]/g, "");
         const best = targets.find((t) => norm(t.label).includes(norm(u.opponent).slice(0, 6))) || targets[0];
-        setD({ ...u, file: f.name, targets, target: best ? best.key : "new", kind: best ? best.kind : "league",
+        setD({ ...u, file: f.name, targets, target: best ? best.key : "new", kind: best ? best.kind : C.OWN_KINDS ? null : "league",
           rows: u.pitchers.map((p) => ({ ...p, id: C.matchPitcher(C.everyone(team, stats), show, p) })) });
       } catch (ex) { setErr(ex.message || String(ex)); }
       setBusy(false);
@@ -1294,8 +1312,8 @@
           ${d.targets.map((t) => html`<option key=${t.key} value=${t.key}>${t.label}</option>`)}
           <option value="new">New game: ${d.opponent}</option>
         </select>
-        <div className="row" style=${{ gap: 6, marginTop: 8 }}>
-          ${[["league", "League"], ["tournament", "Tournament"]].map(([v, l]) => html`<button key=${v} className=${"chip sm" + (d.kind === v ? " on" : "")} onClick=${() => setD({ ...d, kind: v })}>${l}</button>`)}
+        <div className="row" style=${{ gap: 6, marginTop: 8, flexWrap: "wrap" }}>
+          ${C.KINDS.map(([v, l]) => html`<button key=${v} className=${"chip sm" + (d.kind === v ? " on" : "")} onClick=${() => setD({ ...d, kind: v })}>${l}</button>`)}
         </div>
         <button className="chip on" style=${{ marginTop: 12, width: "100%", justifyContent: "center" }} onClick=${save}>Save score and pitching</button>
         <div className="dim small" style=${{ marginTop: 6 }}>Marks the game final with this score. For advanced stats, also import the team stats export (Setup → GameChanger stats).</div>
@@ -1343,13 +1361,14 @@
           </div>`)}` : null}
           ${ins.noStarter && ins.starters.length ? html`<div className="dim small">${ins.noStarter} game${ins.noStarter === 1 ? "" : "s"} with no starter recorded.</div>` : null}
           <div className="dim small" style=${{ marginTop: 4 }}>For games run in this app, the starter is whoever is at P in the 1st inning.</div>
-          ${hist.length && canEdit ? html`<button className="chip sm" style=${{ marginTop: 6 }} onClick=${() => setEditing((e) => !e)}>${editing ? "Done" : "Edit past games (starter, tournament)"}</button>` : null}
+          ${hist.length && canEdit ? html`<button className="chip sm" style=${{ marginTop: 6 }} onClick=${() => setEditing((e) => !e)}>${editing ? "Done" : C.OWN_KINDS ? "Edit past games (starter, type)" : "Edit past games (starter, tournament)"}</button>` : null}
         </div>
         ${editing ? html`<div style=${{ marginTop: 8 }}>
           ${hist.map((g) => html`<div key=${g.ref + g.idx} style=${{ padding: "6px 0", borderTop: "1px solid rgba(255,255,255,.08)" }}>
             <div className="small" style=${{ marginBottom: 4 }}>${pretty(g.date)} ${g.home === false ? "@" : "vs."} ${g.opp} <b className=${g.us > g.them ? "wtxt" : "ltxt"}>${g.us > g.them ? "W" : g.us < g.them ? "L" : "T"} ${g.us}-${g.them}</b></div>
             <div className="row" style=${{ gap: 6 }}>
-              <button className=${"chip sm" + (g.kind === "tournament" ? " on" : "")} onClick=${() => patch(g, { kind: g.kind === "tournament" ? "league" : "tournament" })}>${g.kind === "tournament" ? "✓ " : ""}Tournament</button>
+              ${C.OWN_KINDS ? html`<select aria-label="Game type" value=${g.kind || ""} onChange=${(e) => patch(g, { kind: e.target.value || null })}><option value="">Type —</option>${C.KINDS.map(([v, l]) => html`<option key=${v} value=${v}>${l}</option>`)}</select>`
+              : html`<button className=${"chip sm" + (g.kind === "tournament" ? " on" : "")} onClick=${() => patch(g, { kind: g.kind === "tournament" ? "league" : "tournament" })}>${g.kind === "tournament" ? "✓ " : ""}Tournament</button>`}
               <select value=${g.starter || ""} onChange=${(e) => patch(g, { starter: e.target.value || null })}>
                 <option value="">Starter —</option>
                 ${C.everyone(team, stats).map((p) => html`<option key=${p.id} value=${p.id}>${p.name}${C.hasLeft(team, p.id) ? " (left)" : ""}</option>`)}
@@ -1463,7 +1482,7 @@
         </table>
       </div>`}
       ${(pitching ? HELP_PIT : HELP_BAT)[sort.col] ? html`<div className="stathelp"><b>${(COLS.find((c) => c[0] === sort.col) || [sort.col, sort.col])[1]}</b> ${(pitching ? HELP_PIT : HELP_BAT)[sort.col]}</div>` : null}
-      <div className="dim small" style=${{ marginTop: 4 }}>Tap a column to sort, a player for everything on him. Scroll sideways for more.${!pitching && !se.roeTracked ? " Errors weren't scored this season, so reaching on an error counts as a hit." : ""}${pitching ? " Only kids who pitched are listed." : ""}${combined ? " All-seasons totals are added up from each season; tournament vs league can't be split because GameChanger exports season totals." : ""}</div>`;
+      <div className="dim small" style=${{ marginTop: 4 }}>Tap a column to sort, a player for everything on him. Scroll sideways for more.${!pitching && !se.roeTracked ? " Errors weren't scored this season, so reaching on an error counts as a hit." : ""}${pitching ? " Only kids who pitched are listed." : ""}${combined ? ` All-seasons totals are added up from each season; ${C.OWN_KINDS ? "game types" : "tournament vs league"} can't be split because GameChanger exports season totals.` : ""}</div>`;
   }
 
   const DETAIL = [
@@ -1572,8 +1591,8 @@
         <div className="row" style=${{ gap: 4, flexWrap: "wrap" }}>
           ${[["all", "All seasons"], ...labels.map((l) => [l, l])].map(([v, l]) => html`<button key=${v} className=${"chip sm" + (season === v ? " on" : "")} onClick=${() => setSeason(v)}>${l}</button>`)}
         </div>
-        <div className="row" style=${{ gap: 4, marginTop: 6 }}>
-          ${[["all", "All games"], ["league", "League"], ["tournament", "Tournament"]].map(([v, l]) => html`<button key=${v} className=${"chip sm" + (kind === v ? " on" : "")} onClick=${() => setKind(v)}>${l}</button>`)}
+        <div className="row" style=${{ gap: 4, marginTop: 6, flexWrap: "wrap" }}>
+          ${[["all", "All games"], ...C.KINDS].map(([v, l]) => html`<button key=${v} className=${"chip sm" + (kind === v ? " on" : "")} onClick=${() => setKind(v)}>${l}</button>`)}
         </div>
       </div>
       ${ctx.canEdit ? html`<div className="row" style=${{ gap: 6, margin: "8px 0 2px" }}>
@@ -1589,7 +1608,7 @@
         ${appShown.map((gm) => {
           const res = C.resultOf(gm);
           return html`<div key=${gm.id} className=${"srow" + (gm.status === "final" ? " fin" : "")}>
-            <button className="sname" onClick=${() => setActive(gm.id)}><b>${gm.opponent || "Unnamed opponent"}</b><small>${C.pretty(gm.date)}${C.kindOf(gm) === "tournament" ? " · Tournament" : ""}</small></button>
+            <button className="sname" onClick=${() => setActive(gm.id)}><b>${gm.opponent || "Unnamed opponent"}</b><small>${C.pretty(gm.date)}${C.OWN_KINDS ? " · " + (C.kindLabel(C.kindOf(gm)) || "Not marked") : C.kindOf(gm) === "tournament" ? " · Tournament" : ""}</small></button>
             <label className="score"><small>${TEAM.us}</small><input type="number" inputMode="numeric" min="0" max="99" value=${gm.us == null ? "" : gm.us} onChange=${(e) => setGame(gm.id, (x) => ({ ...x, us: num(e.target.value) }))} /></label>
             <label className="score"><small>Them</small><input type="number" inputMode="numeric" min="0" max="99" value=${gm.them == null ? "" : gm.them} onChange=${(e) => setGame(gm.id, (x) => ({ ...x, them: num(e.target.value) }))} /></label>
             <button className=${"chip sm " + (gm.status === "final" ? (res === "W" ? "green" : res === "L" ? "red" : "") : "")} onClick=${() => setGame(gm.id, (x) => ({ ...x, status: x.status === "final" ? "planned" : "final" }))}>${gm.status === "final" ? (res || "Final") : "Mark final"}</button>
@@ -1600,7 +1619,7 @@
       ${histShown.length ? html`<div className="sec-t">${season === "all" ? "Past games" : `${season} games`}</div>
       <div className="slist">
         ${histShown.map((g, i) => html`<div key=${g.ref + g.idx} className="trow tap" onClick=${() => ctx.setSheet({ game: g })}>
-          <span className="nm">${pretty(g.date)} ${g.home === false ? "@" : "vs."} ${g.opp}${g.kind === "tournament" ? html` <span className="dim small">· T</span>` : null}</span>
+          <span className="nm">${pretty(g.date)} ${g.home === false ? "@" : "vs."} ${g.opp}${C.OWN_KINDS ? (C.kindLabel(g.kind) ? html` <span className="dim small">· ${C.kindLabel(g.kind)}</span>` : null) : g.kind === "tournament" ? html` <span className="dim small">· T</span>` : null}</span>
           <b className=${g.us > g.them ? "wtxt" : g.us < g.them ? "ltxt" : ""}>${g.us > g.them ? "W" : g.us < g.them ? "L" : "T"} ${g.us}-${g.them}</b>
           <span className="dim">›</span>
         </div>`)}

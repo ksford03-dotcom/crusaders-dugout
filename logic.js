@@ -15,6 +15,16 @@
   const INNINGS = TEAM.innings || 4;            // a planned game
   const PER = TEAM.innings || 6;                // innings that ERA and runs-allowed rates are quoted over
   const LINEUP = TEAM.lineupSize || null;       // null = everyone bats
+  // game types. Teams with their own list start each game unmarked (null) until a coach picks one.
+  const OWN_KINDS = !!TEAM.kinds;
+  const KINDS = TEAM.kinds || [["league", "League"], ["tournament", "Tournament"]];
+  const kindLabel = (k) => (KINDS.find((x) => x[0] === k) || [])[1] || "";
+  // only when the calendar entry says so outright
+  function kindFromTitle(t) {
+    if (!OWN_KINDS) return null;
+    const s = String(t || ""), has = (k) => (KINDS.some((x) => x[0] === k) ? k : null);
+    return /\bscrimmage\b/i.test(s) ? has("scrimmage") : /\bplayoffs?\b|\bbi-?district\b/i.test(s) ? has("playoff") : /\bnon[\s-]?district\b/i.test(s) ? has("nondistrict") : /\bdistrict\b/i.test(s) ? has("district") : null;
+  }
   const DEFAULT_NAMES = Array.from({ length: 10 }, (_, i) => `PLAYER ${i + 1}`);
 
   const uid = () => Math.random().toString(36).slice(2, 10);
@@ -741,10 +751,11 @@
   function seasonOf(dateISO) {
     const y = Number(String(dateISO || "").slice(0, 4)), m = Number(String(dateISO || "").slice(5, 7));
     if (!y || !m) return "";
+    if (TEAM.springOnly) return `Spring ${m >= 8 ? y + 1 : y}`;   // fall ball counts toward the spring ahead
     return `${m >= 8 ? "Fall" : "Spring"} ${y}`;
   }
   const seasonSortKey = (label) => { const m = String(label).match(/(spring|summer|fall|winter)\s+(\d{4})/i); if (!m) return label; return m[2] + ({ winter: 0, spring: 1, summer: 2, fall: 3 })[m[1].toLowerCase()]; };
-  function kindOf(g) { return g.kind || (LEAGUE_LIMIT != null && g.runLimit === null ? "tournament" : "league"); }
+  function kindOf(g) { if (OWN_KINDS) return kindLabel(g.kind) ? g.kind : null; return g.kind || (LEAGUE_LIMIT != null && g.runLimit === null ? "tournament" : "league"); }
 
   // every game we know a result for: this app's final games plus imported seasons' results
   function allResults(games, stats) {
@@ -754,7 +765,7 @@
       out.push({ ...gameForInsights(g), season: seasonOf(g.date), kind: kindOf(g), src: "app", ref: g.id });
     });
     ((stats && stats.seasons) || []).forEach((se) => (se.games || []).forEach((g, i) => {
-      out.push({ ...g, season: se.label || seasonOf(g.date), kind: g.kind || "league", src: "hist", ref: se.id, idx: i });
+      out.push({ ...g, season: se.label || seasonOf(g.date), kind: OWN_KINDS ? kindOf(g) : g.kind || "league", src: "hist", ref: se.id, idx: i });
     }));
     return out.sort((a, b) => String(a.date).localeCompare(String(b.date)));
   }
@@ -767,7 +778,7 @@
     const today = new Date().toISOString().slice(0, 10), cur = seasonOf(today);
     set.add(cur);
     const y = Number(today.slice(0, 4));
-    set.add(/^Fall/.test(cur) ? `Spring ${y + 1}` : `Fall ${y}`);
+    if (!TEAM.springOnly) set.add(/^Fall/.test(cur) ? `Spring ${y + 1}` : `Fall ${y}`);
     return [...set].sort((a, b) => String(seasonSortKey(a)).localeCompare(String(seasonSortKey(b))));
   }
 
@@ -1053,7 +1064,7 @@
   };
 
   const api = {
-    INNINGS, PER, LINEUP, firstName, BENCH, INFIELD, OUTFIELD, POSITIONS, OUT_REASONS, DEFAULT_NAMES,
+    KINDS, OWN_KINDS, kindLabel, kindFromTitle, INNINGS, PER, LINEUP, firstName, BENCH, INFIELD, OUTFIELD, POSITIONS, OUT_REASONS, DEFAULT_NAMES,
     uid, todayISO, addDays, pretty, posKind,
     makeGame, makeTeam, defaultDepth, normalizeTeam, normalizeGame,
     canPlay, depthRank, isOut, available, posOf, benchIn, nameOf,

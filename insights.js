@@ -76,7 +76,7 @@
       </svg>
       <div className="ins-legend"><span><i style=${{ background: WIN }}></i>Win margin</span><span><i style=${{ background: LOSS }}></i>Loss margin</span><span><i className="line"></i>5-game average</span></div>
       ${s ? html`<div className="ins-tip">
-        <b className=${s.us > s.them ? "wtxt" : "ltxt"}>${s.us > s.them ? "W" : s.us < s.them ? "L" : "T"} ${s.us}-${s.them}</b> ${s.home === false ? "@" : "vs."} ${s.opp} · ${md(s.date)}${s.kind === "tournament" ? " · T" : ""}
+        <b className=${s.us > s.them ? "wtxt" : "ltxt"}>${s.us > s.them ? "W" : s.us < s.them ? "L" : "T"} ${s.us}-${s.them}</b> ${s.home === false ? "@" : "vs."} ${s.opp} · ${md(s.date)}${C.OWN_KINDS ? (C.kindLabel(s.kind) ? " · " + C.kindLabel(s.kind) : "") : s.kind === "tournament" ? " · T" : ""}
         ${s.box || (s.pitchers && s.pitchers.length) ? html`<button className="chip sm" onClick=${() => onOpen(s)}>Box score</button>` : null}
       </div>` : html`<div className="dim small" style=${{ marginTop: 4 }}>Tap a bar for that game.</div>`}
     </div>`;
@@ -405,14 +405,14 @@
       return { T: A.team(list), take: A.takeaways(list, nameOf, R, gone), wl: A.winsVsLosses(boxed), inn: A.byInning(boxed),
         H, P, D: A.hitterDevelopment(H, advB), PD: A.pitcherDevelopment(P, advP) };
     }, [JSON.stringify(list.map((g) => [g.date, g.us, g.them, g.kind, !!g.box])), JSON.stringify(R), JSON.stringify([team.roster, team.former])]); // eslint-disable-line
-    const scope = (season === "all" ? "All seasons" : season) + (kind === "all" ? "" : kind === "league" ? " · League" : " · Tournament");
+    const scope = (season === "all" ? "All seasons" : season) + (kind === "all" ? "" : " · " + C.kindLabel(kind));
     return html`<div className="season ins">
       <div className="fbar">
         <div className="row" style=${{ gap: 4, flexWrap: "wrap" }}>
           ${[["all", "All seasons"], ...labels.map((l) => [l, l])].map(([v, l]) => html`<button key=${v} className=${"chip sm" + (season === v ? " on" : "")} onClick=${() => setSeason(v)}>${l}</button>`)}
         </div>
-        <div className="row" style=${{ gap: 4, marginTop: 6 }}>
-          ${[["all", "All games"], ["league", "League"], ["tournament", "Tournament"]].map(([v, l]) => html`<button key=${v} className=${"chip sm" + (kind === v ? " on" : "")} onClick=${() => setKind(v)}>${l}</button>`)}
+        <div className="row" style=${{ gap: 4, marginTop: 6, flexWrap: "wrap" }}>
+          ${[["all", "All games"], ...C.KINDS].map(([v, l]) => html`<button key=${v} className=${"chip sm" + (kind === v ? " on" : "")} onClick=${() => setKind(v)}>${l}</button>`)}
         </div>
       </div>
       ${!list.length ? html`<div className="panel" style=${{ marginTop: 12 }}><b>No games yet for ${scope}.</b><div className="dim small" style=${{ marginTop: 4 }}>Insights fill in as games are marked final. Import each game's box score (Stats tab → 📄 Box score) for hitting, pitching and inning detail.</div></div>` : html`
@@ -434,7 +434,7 @@
           <p><b>Run value+</b> weights each outcome by the runs it's typically worth (walk .69, single .89, double 1.27, triple 1.62, HR 2.10, steal .20), per plate appearance, vs the team. 100 = team average. Small samples are pulled toward 100 (30 plate appearances of "average" are mixed in).</p>
           <p><b>What wins games</b> compares averages in wins vs losses and ranks them by effect size (difference ÷ typical game-to-game spread).</p>
           <p><b>Lineup check</b> compares each regular's average batting spot with his Run value+ rank and flags gaps of 3+ places.</p>
-          <p>Box-score numbers can differ slightly from GameChanger's season totals (scoring corrections). Season-export stats (QAB%, contact %, first-pitch strikes) can't be split league vs tournament.</p>
+          <p>Box-score numbers can differ slightly from GameChanger's season totals (scoring corrections). Season-export stats (QAB%, contact %, first-pitch strikes) can't be split ${C.OWN_KINDS ? "by game type" : "league vs tournament"}.</p>
         </details>`}
     </div>`;
   }

@@ -97,8 +97,16 @@
     const slots = Object.fromEntries(upcoming.map((g) => [g.id, C.stintsOf(team, g).map((s) => ({ ...s, lock: W.isLocked(arms, g.id, s.pid) }))]));
     const [pick, setPick] = useState(null);
     const cur = sets.find((L) => L.some((g) => g.id === pick)) || sets[0];
-    const rt = useMemo(() => W.rates(results, ids, ((stats && stats.seasons) || []).filter((s) => !(s.games || []).length)
-      .flatMap((s) => Object.entries(s.pitch || {}).map(([id, x]) => ({ id, ip: x.IP, r: Number(x.R) || 0, pitches: Number(x["#P"]) || 0 })))), [results, ids, stats]);
+    const rt = useMemo(() => {
+      // a season can have box scores, an export's totals, or both: use whichever covers more innings, never the two together
+      let use = results; const lines = [], outs = (L) => L.reduce((t, x) => { const [w, f] = String(x.ip || 0).split("."); return t + (Number(w) || 0) * 3 + (Number(f) || 0); }, 0);
+      ((stats && stats.seasons) || []).filter((s) => !(s.games || []).length).forEach((s) => {
+        const mine = Object.entries(s.pitch || {}).map(([id, x]) => ({ id, ip: x.IP, r: Number(x.R) || 0, pitches: Number(x["#P"]) || 0 }));
+        if (!mine.length || outs(mine) < outs(use.filter((g) => g.season === s.label).flatMap((g) => g.pitchers || []))) return;
+        use = use.filter((g) => g.season !== s.label); lines.push(...mine);
+      });
+      return W.rates(use, ids, lines);
+    }, [results, ids, stats]);
     const setName = (L) => { const a = L[0].date, z = L[L.length - 1].date; return a === z ? dmd(a) : `${dmd(a)} – ${dmd(z)}`; };
     if (!cur) return html`<div className="panel" style=${{ textAlign: "center", padding: 18 }}>
       <b style=${{ fontSize: 16 }}>No upcoming games on the schedule</b>
