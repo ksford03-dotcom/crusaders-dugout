@@ -71,6 +71,7 @@
       runLimit: o.runLimit === undefined ? LEAGUE_LIMIT : o.runLimit,   // runs per inning; null = no limit
       slowPitcher: !!o.slowPitcher,   // facing a slow pitcher: dings hitters flagged for it
       kind: o.kind || null,           // "league" | "tournament"; null = see kindOf
+      ...(o.dh && o.dh.id && o.dh.forId ? { dh: { id: o.dh.id, forId: o.dh.forId } } : {}),
     };
   }
 
@@ -163,7 +164,83 @@
   const available = (team, gm) => team.roster.filter((p) => !isOut(gm, p.id));
   const posOf = (gm, pid, inn) => ((gm.plan || {})[pid] || [])[inn] || "";
   const benchIn = (gm, pid) =>
-    ((gm.plan || {})[pid] || []).slice(0, gm.innings).filter((x) => x === BENCH).length;
+    ((gm.plan || {})[pid] || []).slice(0, gm.innings).filter((x, i) => x === BENCH && !(gm.dh && isDH(gm, pid, i))).length;
+
+  /* ------------------------------------------------------------ */
+  /*  Designated hitter (high school rule 3-1-4)                   */
+  /*  gm.dh = { id, forId }. id bats for forId; the same kid in    */
+  /*  both means a fielder who is his own DH ("player/DH").        */
+  /* ------------------------------------------------------------ */
+  const fields = (pos) => !!pos && pos !== BENCH;
+  const ownDH = (gm) => !!gm.dh && gm.dh.id === gm.dh.forId;
+  // a regular DH's role is over from the inning he takes a position
+  function dhEnds(gm) {
+    if (!gm.dh || ownDH(gm)) return null;
+    for (let i = 0; i < gm.innings; i++) if (fields(posOf(gm, gm.dh.id, i))) return i;
+    return null;
+  }
+  function isDH(gm, pid, inn) {
+    if (!gm.dh || gm.dh.id !== pid || fields(posOf(gm, pid, inn))) return false;
+    const end = dhEnds(gm);
+    return end == null || inn < end;
+  }
+  // what to show for a kid in an inning: his position, DH, or the bench
+  const spotOf = (gm, pid, inn) => (isDH(gm, pid, inn) ? "DH" : posOf(gm, pid, inn));
+  const dropDH = (gm, pid) => { if (!gm.dh || (pid && gm.dh.id !== pid && gm.dh.forId !== pid)) return gm; const { dh, ...rest } = gm; return rest; };
+  const activeOrder = (team, gm) => orderedRoster(team, gm).filter((p) => !isOut(gm, p.id)).map((p) => p.id);
+  const withOrder = (team, gm, ids) => ({ ...gm, battingOrder: [...ids, ...orderedRoster(team, gm).map((p) => p.id).filter((id) => !ids.includes(id))] });
+
+  // name the DH: he takes the batting spot of the player he bats for, and comes out of the field
+  function setDH(team, gm, id, forId) {
+    if (!id || !forId) return dropDH(gm);
+    let next = { ...dropDH(gm), dh: { id, forId } };
+    if (id === forId) return next;
+    const ids = activeOrder(team, gm), n = LINEUP || ids.length;
+    const a = ids.indexOf(id), b = ids.indexOf(forId);
+    if (b >= 0 && b < n) { if (a >= n) { ids[b] = id; ids[a] = forId; } else { ids.splice(b, 1); ids.splice(n - 1, 0, forId); } }
+    else if (a >= n) { ids.splice(a, 1); ids.splice(n - 1, 0, id); }
+    next = withOrder(team, next, ids);
+    const plan = clonePlan(next.plan), was = (plan[id] || []).slice();
+    plan[id] = Array(gm.innings).fill(BENCH);
+    next = { ...next, plan };
+    for (let i = 0; i < gm.innings; i++) if (fields(was[i])) next = coverSpot(team, next, i, was[i], [id]).gm;
+    return enforceUniqueGame(team, next);
+  }
+
+  /* does the starting nine that bats fit the nine in the field in the 1st? */
+  function lineupCheck(team, gm) {
+    const out = { problems: [], notes: [], suggest: null, canMatch: false };
+    if (!LINEUP) return out;
+    const nm = (id) => firstName(nameOf(team, id)), dh = gm.dh, own = ownDH(gm), ids = activeOrder(team, gm), nine = ids.slice(0, LINEUP);
+    const start = ids.filter((id) => fields(posOf(gm, id, 0))), set = start.length === POSITIONS.length;
+    const end = dhEnds(gm), list = (L) => L.map(nm).join(", ");
+    if (dh) {
+      if (end === 0) out.problems.push(`${nm(dh.id)} starts in the field, so he can't also be the DH for ${nm(dh.forId)}.`);
+      if (!nine.includes(dh.id)) out.problems.push(`${nm(dh.id)} is the DH but isn't in the first ${LINEUP}.`);
+      if (!own && nine.includes(dh.forId)) out.problems.push(`${nm(dh.forId)} can't bat too. ${nm(dh.id)} is hitting for him.`);
+      if (set && !start.includes(dh.forId)) out.problems.push(own ? `${nm(dh.id)} has to start in the field to be his own DH.` : `${nm(dh.forId)} isn't in the field in the 1st, so there's nobody to DH for.`);
+      if (end > 0) {
+        out.notes.push(`The DH ends in inning ${end + 1}, when ${nm(dh.id)} takes the field. He keeps his batting spot.`);
+        for (let i = end; i < gm.innings; i++) if (fields(posOf(gm, dh.id, i)) && fields(posOf(gm, dh.forId, i))) { out.problems.push(`${nm(dh.id)} and ${nm(dh.forId)} share a batting spot, so they can't both be in the field (inning ${i + 1}).`); break; }
+      }
+    }
+    if (set) {
+      const extra = nine.filter((id) => !start.includes(id) && !(dh && dh.id === id)), missing = start.filter((id) => !nine.includes(id) && !(dh && !own && dh.forId === id));
+      if (extra.length) out.problems.push(`Batting but not in the field: ${list(extra)}`);
+      if (missing.length) out.problems.push(`In the field but not batting: ${list(missing)}`);
+      if (!dh && extra.length === 1 && missing.length === 1) out.suggest = { id: extra[0], forId: missing[0] };
+      out.canMatch = !!(extra.length || missing.length || (dh && !own && nine.includes(dh.forId)) || (dh && !nine.includes(dh.id))) && end !== 0 && !(dh && !start.includes(dh.forId));
+    }
+    return out;
+  }
+  // put exactly the right nine in the order; kids already in it keep their spots
+  function matchOrder(team, gm) {
+    const ids = activeOrder(team, gm), dh = gm.dh && !ownDH(gm) ? gm.dh : null;
+    const want = ids.filter((id) => (fields(posOf(gm, id, 0)) && !(dh && dh.forId === id)) || (dh && dh.id === id)).slice(0, LINEUP);
+    const nine = ids.slice(0, LINEUP), coming = want.filter((id) => !nine.includes(id));
+    const fixed = nine.map((id) => (want.includes(id) ? id : coming.shift())).filter(Boolean);
+    return withOrder(team, gm, [...fixed, ...coming, ...ids.filter((id) => !want.includes(id))]);
+  }
   // "LUKE G. - 22" → "LUKE G." so two Lukes stay apart; "RYDER - 13" → "RYDER"
   const firstName = (name) => { const m = String(name || "").match(/^\S+\s+[A-Z]\.(?=\s|$)/); return m ? m[0] : String(name || "").split(" ")[0]; };
   const nameOf = (team, pid) => ((team.roster.find((p) => p.id === pid) || {}).name) || "";
@@ -250,7 +327,9 @@
   // a pitcher already set for the inning stays on the mound; everyone else is filled in around him
   /* fillByDepth teams: the nine that best follow the depth chart (lowest total of squared ranks), no bench sharing */
   function fillByDepth(team, gm, inn) {
-    const list = available(team, gm), plan = clonePlan(gm.plan);
+    const list = available(team, gm).filter((p) => !(gm.dh && !ownDH(gm) && isDH(gm, p.id, inn))), plan = clonePlan(gm.plan);   // a DH stays out of the field
+    if (gm.dh && !ownDH(gm) && !list.some((p) => p.id === gm.dh.id)) { if (!plan[gm.dh.id]) plan[gm.dh.id] = []; plan[gm.dh.id][inn] = BENCH; }
+    const starts = gm.dh && inn === 0 ? gm.dh.forId : null;        // whoever has a DH is a starter
     const arm = list.find((p) => (plan[p.id] || [])[inn] === "P" && canPlay(team, p.id, "P"));
     const N = POSITIONS.length, full = 1 << N, OPEN = 1e6;
     let best = Array(full).fill(Infinity), pick = Array(full).fill(null);
@@ -260,7 +339,7 @@
       POSITIONS.forEach((pos, k) => {
         if (arm && (pos === "P") !== (p === arm)) return;
         if (!canPlay(team, p.id, pos)) return;
-        const r = depthRank(team, p.id, pos), c = p === arm ? 0 : (r + 1) * (r + 1);
+        const r = depthRank(team, p.id, pos), c = p === arm ? 0 : p.id === starts ? r - 500 : (r + 1) * (r + 1);
         for (let m = 0; m < full; m++) if (!(m & (1 << k)) && best[m] + c < nb[m | (1 << k)]) { nb[m | (1 << k)] = best[m] + c; np[m | (1 << k)] = { id: p.id, pos, prev: pick[m] }; }
       });
       best = nb; pick = np;
@@ -363,10 +442,11 @@
       .filter((p) => canPlay(team, p.id, pos))
       .map((p) => {
         const cur = posOf(gm, p.id, inn);
+        if (gm.dh && !ownDH(gm) && isDH(gm, p.id, inn)) return { id: p.id, name: p.name, cur: "DH", free: false, dh: true, rank: depthRank(team, p.id, pos) };   // using him ends the DH, so he's the last resort
         return { id: p.id, name: p.name, cur, free: !cur || cur === BENCH, rank: depthRank(team, p.id, pos) };
       })
       .filter((c) => c.cur !== pos)
-      .sort((a, b) => (a.free === b.free ? a.rank - b.rank : a.free ? -1 : 1));
+      .sort((a, b) => (a.dh ? 1 : 0) - (b.dh ? 1 : 0) || (a.free === b.free ? a.rank - b.rank : a.free ? -1 : 1));
   }
   function nextUp(team, gm, inn, pos) {
     return candidates(team, gm, inn, pos)[0] || null;
@@ -406,7 +486,7 @@
     const out = { ...(gm.out || {}) };
     if (reason) out[pid] = reason; else delete out[pid];
     if (!reason) return { ...gm, out };
-    let next = { ...gm, out, plan: clonePlan(gm.plan) };
+    let next = { ...dropDH(gm, pid), out, plan: clonePlan(gm.plan) };   // no DH if either half of the pair is out
     for (let i = 0; i < gm.innings; i++) {
       const vacated = (next.plan[pid] || [])[i];
       if (next.plan[pid]) next.plan[pid][i] = BENCH;
@@ -492,9 +572,10 @@
     L.push(`${team.name}${gm.opponent ? `${gm.home === false ? " @ " : " vs "}${gm.opponent}` : ""} — ${pretty(gm.date)}${gm.time ? " " + fmtTime(gm.time) : ""}`);
     if (gm.location) L.push(gm.location);
     L.push("", "BATTING");
-    (LINEUP ? order.slice(0, LINEUP) : order).forEach((id, i) => L.push(`${i + 1}. ${nameOf(team, id)} — ${posOf(gm, id, 0) || "—"}`));
+    (LINEUP ? order.slice(0, LINEUP) : order).forEach((id, i) => L.push(`${i + 1}. ${nameOf(team, id)} — ${spotOf(gm, id, 0) || "—"}${gm.dh && !ownDH(gm) && gm.dh.id === id ? ` (for ${nameOf(team, gm.dh.forId)})` : gm.dh && ownDH(gm) && gm.dh.id === id ? "/DH" : ""}`));
+    if (gm.dh && !ownDH(gm)) L.push(`Fields only: ${nameOf(team, gm.dh.forId)} — ${posOf(gm, gm.dh.forId, 0) || "—"}`);
     L.push("", "BY INNING");
-    order.filter((id, k) => !LINEUP || k < LINEUP || [...Array(gm.innings).keys()].some((i) => { const q = posOf(gm, id, i); return q && q !== BENCH; })).forEach((id) => L.push(`${nameOf(team, id)}: ${[...Array(gm.innings).keys()].map((i) => posOf(gm, id, i) || "—").join(" / ")}`));
+    order.filter((id, k) => !LINEUP || k < LINEUP || [...Array(gm.innings).keys()].some((i) => { const q = posOf(gm, id, i); return q && q !== BENCH; })).forEach((id) => L.push(`${nameOf(team, id)}: ${[...Array(gm.innings).keys()].map((i) => spotOf(gm, id, i) || "—").join(" / ")}`));
     const out = Object.entries(gm.out || {}).map(([id, r]) => `${nameOf(team, id)} (${r})`);
     if (out.length) L.push("", `Out: ${out.join(", ")}`);
     return L.join("\n");
@@ -1083,7 +1164,7 @@
   };
 
   const api = {
-    counted, KINDS, OWN_KINDS, kindLabel, kindFromTitle, INNINGS, PER, LINEUP, firstName, BENCH, INFIELD, OUTFIELD, POSITIONS, OUT_REASONS, DEFAULT_NAMES,
+    DH_ON: !!TEAM.dh, ownDH, dhEnds, isDH, spotOf, dropDH, setDH, lineupCheck, matchOrder, counted, KINDS, OWN_KINDS, kindLabel, kindFromTitle, INNINGS, PER, LINEUP, firstName, BENCH, INFIELD, OUTFIELD, POSITIONS, OUT_REASONS, DEFAULT_NAMES,
     uid, todayISO, addDays, pretty, posKind,
     makeGame, makeTeam, defaultDepth, normalizeTeam, normalizeGame,
     canPlay, depthRank, isOut, available, posOf, benchIn, nameOf,

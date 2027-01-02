@@ -37,6 +37,7 @@
       kinds: [["scrimmage", "Scrimmage"], ["nondistrict", "Non-District"], ["district", "District"], ["playoff", "Playoff"]],   // game types, in place of League / Tournament
       noRecord: ["scrimmage"],          // these don't count in wins and losses; their stats and pitch counts still do
       springOnly: true,                 // one season a school year: no Fall
+      dh: true,                         // designated hitter, high school rule 3-1-4
       fillByDepth: true,                // fill the field from the depth chart instead of sharing bench time
       run: { go2: 0.30, go3: 0.08, wp: 0.10, over: 0.06 },   // tuned to Spring 2026: 4.9 runs and 2.9 steals a game
       chart: { US: "#F7B944", THEM: "#8F99AB", WIN: "#3ecf7a", LOSS: "#8F99AB" },

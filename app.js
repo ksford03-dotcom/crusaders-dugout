@@ -335,7 +335,7 @@
     html`<button className=${"chip " + (kind || "") + (on ? " on" : "") + (small ? " sm" : "")} style=${style} onClick=${onClick} disabled=${disabled}>${children}</button>`;
 
   const Pos = ({ pos, small, style }) =>
-    html`<span className=${"pos " + C.posKind(pos) + (small ? " sm" : "")} style=${style}>${pos || "—"}</span>`;
+    html`<span className=${"pos " + (pos === "DH" ? "dh" : C.posKind(pos)) + (small ? " sm" : "")} style=${style}>${pos || "—"}</span>`;
 
   function Sheet({ title, onClose, children, tall }) {
     return html`<div className="scrim" onClick=${onClose}>
@@ -406,6 +406,7 @@
         battingOrder: src ? src.battingOrder.slice() : g ? g.battingOrder.slice() : team.roster.map((p) => p.id),
         plan: src ? JSON.parse(JSON.stringify(src.plan)) : {},
         out: src ? { ...src.out } : {},
+        dh: src ? src.dh : null,
         runLimit: o.runLimit !== undefined ? o.runLimit : src ? src.runLimit : LIMIT,
         kind: o.kind || (!o.fresh && src && src.kind) || null,
       });
@@ -467,6 +468,7 @@
         ${sheet && sheet.avail && html`<${AvailabilitySheet} ...${ctx} gm=${games.find((x) => x.id === sheet.avail)} onClose=${() => setSheet(null)} />`}
         ${sheet && sheet.editGame && html`<${GameEditSheet} ...${ctx} gm=${games.find((x) => x.id === sheet.editGame)} onClose=${() => setSheet(null)} />`}
         ${sheet === "addGames" && html`<${AddGamesSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
+        ${sheet === "dh" && g && html`<${DHSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "kinds" && html`<${KindsSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "gcImport" && html`<${GcImportSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "suggest" && g && html`<${SuggestSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
@@ -596,13 +598,13 @@
         <div className=${"benchbar" + (drag && drag.over === "bench" ? " over" : "")} data-drop="bench">
           <span className="bench-l">Bench</span>
           ${benched.length === 0 ? html`<span className="dim">nobody</span>` : null}
-          ${benched.map((p) => html`<div key=${p.id} className=${"bchip" + (drag && drag.over === "player:" + p.id ? " over" : "")} data-drop=${"player:" + p.id}
-              ...${bind("player:" + p.id, p.name, () => setPick({ pid: p.id }))}>${short(p.name)}<small>${C.benchIn(g, p.id)} sat</small></div>`)}
+          ${benched.map((p) => html`<div key=${p.id} className=${"bchip" + (C.isDH(g, p.id, inn) ? " dh" : "") + (drag && drag.over === "player:" + p.id ? " over" : "")} data-drop=${"player:" + p.id}
+              ...${bind("player:" + p.id, p.name, () => setPick({ pid: p.id }))}>${short(p.name)}<small>${C.isDH(g, p.id, inn) ? "DH" : C.benchIn(g, p.id) + " sat"}</small></div>`)}
         </div>`
       : html`<div className=${"lineup" + (C.LINEUP ? " long" : "")}>
           ${C.orderedRoster(team, g).filter((p) => !C.isOut(g, p.id)).map((p, i) => {
-            const pos = C.posOf(g, p.id, inn);
-            const nxt = inn + 1 < g.innings ? C.posOf(g, p.id, inn + 1) : null;
+            const pos = C.spotOf(g, p.id, inn);
+            const nxt = inn + 1 < g.innings ? C.spotOf(g, p.id, inn + 1) : null;
             return html`<button key=${p.id} className="lrow" onClick=${() => setPick({ pid: p.id })}>
               <span className="num">${C.LINEUP && i >= C.LINEUP ? "–" : i + 1}</span><span className="nm">${p.name}</span>
               ${nxt != null ? html`<span className="nxt">${inn + 2}: ${nxt || "—"}</span>` : null}
@@ -689,9 +691,9 @@
           return html`<${React.Fragment} key=${p.id}>
             <div className=${"gn" + (isOut ? " faded" : "")}>${N >= 6 ? C.firstName(p.name) : p.name}${isOut ? html`<small> out</small>` : null}</div>
             ${[...Array(N).keys()].map((i) => {
-              const pos = C.posOf(g, p.id, i);
-              const bad = pos && pos !== BENCH && !C.canPlay(team, p.id, pos);
-              return html`<button key=${i} className=${"gc " + C.posKind(pos) + (pos ? "" : " empty") + (bad ? " bad" : "")} disabled=${isOut} onClick=${() => setCell({ pid: p.id, inn: i })}>${isOut ? "" : pos === BENCH && N >= 6 ? "–" : pos || "+"}</button>`;
+              const pos = C.spotOf(g, p.id, i);
+              const bad = pos && pos !== BENCH && pos !== "DH" && !C.canPlay(team, p.id, pos);
+              return html`<button key=${i} className=${"gc " + (pos === "DH" ? "dh" : C.posKind(pos)) + (pos ? "" : " empty") + (bad ? " bad" : "")} disabled=${isOut} onClick=${() => setCell({ pid: p.id, inn: i })}>${isOut ? "" : pos === BENCH && N >= 6 ? "–" : pos || "+"}</button>`;
             })}
             <div className=${"gs" + (C.benchIn(g, p.id) === 0 && !isOut ? " zero" : "")}>${isOut ? "" : C.benchIn(g, p.id)}</div>
           <//>`;
@@ -722,14 +724,55 @@
       <div className="row tools top"><span className="dim small grow">${C.LINEUP ? `Drag ⋮⋮ to set the order. First ${C.LINEUP} bat.` : "Drag a name to move him."}</span>
         <${Chip} small kind="blue" onClick=${() => setSheet("suggest")}>Suggest order<//>
         ${C.LINEUP ? null : html`<${Chip} small onClick=${() => setGame(g.id, (gm) => ({ ...gm, battingOrder: [...ids.slice(3), ...ids.slice(0, 3), ...outs.map((p) => p.id)] }))}>Rotate 3<//>`}</div>
+      ${C.DH_ON ? html`<${DHPanel} ...${ctx} />` : null}
       <div className=${"blist" + (C.LINEUP ? " long" : "")}>
         ${inPlay.map((p, i) => html`<${React.Fragment} key=${p.id}>${i === C.LINEUP ? html`<div className="dim small" style=${{ margin: "8px 2px 4px" }}>Not in the order</div>` : null}<div className=${"brow" + (C.LINEUP && i >= C.LINEUP ? " faded" : "") + (drag && drag.over === "bat:" + p.id ? " over" : "") + (drag && drag.key === "bat:" + p.id ? " lifting" : "")} data-drop=${"bat:" + p.id} ...${C.LINEUP ? {} : bind("bat:" + p.id, p.name)}>
-          <span className="num">${C.LINEUP && i >= C.LINEUP ? "–" : i + 1}</span><span className="nm">${p.name}</span><span className="grip" ...${C.LINEUP ? bind("bat:" + p.id, p.name) : {}}>⋮⋮</span><${Pos} pos=${C.posOf(g, p.id, 0)} small />
+          <span className="num">${C.LINEUP && i >= C.LINEUP ? "–" : i + 1}</span><span className="nm">${p.name}</span><span className="grip" ...${C.LINEUP ? bind("bat:" + p.id, p.name) : {}}>⋮⋮</span>${g.dh && g.dh.forId === p.id && !C.ownDH(g) ? html`<span className="dim small">DH bats for him</span>` : g.dh && C.ownDH(g) && g.dh.id === p.id ? html`<span className="dim small">own DH</span>` : null}<${Pos} pos=${C.spotOf(g, p.id, 0)} small />
         </div><//>`)}
         ${outs.map((p) => html`<div key=${p.id} className="brow faded"><span className="num">–</span><span className="nm">${p.name}</span><span className="dim small">${g.out[p.id]}</span></div>`)}
       </div>
       ${ghost}
     </div>`;
+  }
+
+  /* who the DH is, and whether the batting nine fits the field */
+  function DHPanel({ team, g, setGame, canEdit, setSheet }) {
+    const nm = (id) => C.firstName((team.roster.find((p) => p.id === id) || {}).name), k = C.lineupCheck(team, g), dh = g.dh;
+    return html`<div className=${"dhpanel" + (k.problems.length ? " bad" : "")}>
+      <div className="row"><span className="grow"><b>DH:</b> ${!dh ? "none" : C.ownDH(g) ? `${nm(dh.id)}, for himself` : `${nm(dh.id)}, batting for ${nm(dh.forId)}${C.posOf(g, dh.forId, 0) && C.posOf(g, dh.forId, 0) !== BENCH ? ` (${C.posOf(g, dh.forId, 0)})` : ""}`}</span>
+        <button className="chip sm" onClick=${() => setSheet("dh")}>${!canEdit ? "DH rules" : dh ? "Change" : "Set DH"}</button></div>
+      ${k.problems.map((t) => html`<div key=${t} className="small dhbad">⚠ ${t}</div>`)}
+      ${k.notes.map((t) => html`<div key=${t} className="small dim">${t}</div>`)}
+      ${canEdit && (k.suggest || k.canMatch) ? html`<div className="row" style=${{ gap: 6, marginTop: 6, flexWrap: "wrap" }}>
+        ${k.suggest ? html`<button className="chip sm blue" onClick=${() => setGame(g.id, (gm) => C.setDH(team, gm, k.suggest.id, k.suggest.forId))}>Make ${nm(k.suggest.id)} the DH for ${nm(k.suggest.forId)}</button>` : null}
+        ${k.canMatch ? html`<button className="chip sm" onClick=${() => setGame(g.id, (gm) => C.matchOrder(team, gm))}>Match order to the field</button>` : null}</div>` : null}
+    </div>`;
+  }
+  function DHSheet({ team, g, setGame, canEdit, onClose }) {
+    const [mode, setMode] = useState(!g.dh ? "none" : C.ownDH(g) ? "own" : "reg");
+    const [who, setWho] = useState(g.dh ? g.dh.id : ""), [forId, setFor] = useState(g.dh ? g.dh.forId : "");
+    const here = C.orderedRoster(team, g).filter((p) => !C.isOut(g, p.id)), at = (id) => { const q = C.posOf(g, id, 0); return q && q !== BENCH ? q : ""; };
+    const inField = here.filter((p) => at(p.id)), starters = inField.length ? inField : here;
+    const pool = forId && !starters.some((p) => p.id === forId) ? [...starters, ...here.filter((p) => p.id === forId)] : starters;
+    const save = (a, b) => { if (a && b) setGame(g.id, (gm) => C.setDH(team, gm, a, b)); };
+    const choose = (m) => { setMode(m); setWho(""); setFor(""); if (g.dh) setGame(g.id, (gm) => C.dropDH(gm)); };
+    return html`<${Sheet} title="Designated hitter" onClose=${onClose} tall>
+      ${canEdit ? html`<div className="seg" style=${{ marginBottom: 10 }}>${[["none", "No DH"], ["reg", "Bats for a fielder"], ["own", "His own DH"]].map(([v, l]) => html`<button key=${v} className=${"segb sm" + (mode === v ? " on" : "")} style=${{ flex: 1 }} onClick=${() => { if (v !== mode) choose(v); }}>${l}</button>`)}</div>
+      ${mode === "reg" ? html`<${Field} label="Who bats for"><select id="dh-for" value=${forId} onChange=${(e) => { const v = e.target.value, w = who === v ? "" : who; setFor(v); setWho(w); save(w, v); }} style=${{ width: "100%" }}><option value="">Pick the fielder who won't bat</option>${pool.map((p) => html`<option key=${p.id} value=${p.id}>${p.name}${at(p.id) ? ` (${at(p.id)})` : ""}</option>`)}</select><//>
+        <${Field} label="The DH"><select id="dh-who" value=${who} onChange=${(e) => { setWho(e.target.value); save(e.target.value, forId); }} style=${{ width: "100%" }}><option value="">Pick the hitter</option>${here.filter((p) => p.id !== forId).sort((a, b) => (at(a.id) ? 1 : 0) - (at(b.id) ? 1 : 0)).map((p) => html`<option key=${p.id} value=${p.id}>${p.name}${at(p.id) ? ` (now at ${at(p.id)})` : ""}</option>`)}</select><//>` : null}
+      ${mode === "own" ? html`<${Field} label="Starts in the field and bats as the DH"><select id="dh-own" value=${who} onChange=${(e) => { setWho(e.target.value); setFor(e.target.value); save(e.target.value, e.target.value); }} style=${{ width: "100%" }}><option value="">Pick the player</option>${starters.map((p) => html`<option key=${p.id} value=${p.id}>${p.name}${at(p.id) ? ` (${at(p.id)})` : ""}</option>`)}</select><//>` : null}
+      ${(mode === "reg" && who && forId) || (mode === "own" && who) ? html`<div className="okay small" style=${{ marginTop: 4 }}>✓ Saved</div>` : null}` : null}
+      <div className="sec-t">How the DH works in UIL games</div>
+      <div className="small dhrules">
+        <p>UIL plays by the national high school (NFHS) rulebook, rule 3-1-4.</p>
+        <p><b>Name him before the game.</b> He goes on the lineup card. If you don't list a DH at the start, you can't add one later.</p>
+        <p><b>Any position.</b> He can bat for any one starter, not only the pitcher, and for that player's subs. The two share one spot in the order.</p>
+        <p><b>Subs for the DH.</b> A pinch-hitter or pinch-runner for him becomes the new DH. The original DH can come back once. A courtesy runner can't be used for a DH.</p>
+        <p><b>It ends for the game</b> if the DH takes a position in the field, or if the player he bats for (or that player's sub) hits or runs for him.</p>
+        <p><b>His own DH.</b> A starter can play the field and be the DH at once. When you sub for him on defense he keeps batting, and he can go back to the field once. If someone hits or runs for him, the DH is over.</p>
+        <p className="dim">This is a summary. The plate umpire goes by the current rulebook.</p>
+      </div>
+    <//>`;
   }
 
   /* ============================================================ */
@@ -1697,7 +1740,7 @@
     const without = (o, id) => { const n = { ...(o || {}) }; delete n[id]; return n; };
     const leave = (id) => {
       setTeam((t) => C.leaveTeam(t, id));
-      upcoming((x) => ({ ...x, battingOrder: x.battingOrder.filter((y) => y !== id), plan: without(x.plan, id), out: without(x.out, id) }));
+      upcoming((x) => ({ ...C.dropDH(x, id), battingOrder: x.battingOrder.filter((y) => y !== id), plan: without(x.plan, id), out: without(x.out, id) }));
     };
     const bringBack = (p) => {
       setTeam((t) => C.rejoinTeam(t, p));

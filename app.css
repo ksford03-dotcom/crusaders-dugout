@@ -372,3 +372,7 @@ select{font:inherit;color:var(--chalk);background:rgba(255,255,255,.08);border:1
 .inn-row.many{gap:5px}.inn-row.many .segb{padding-left:0;padding-right:0;min-width:25px;flex:1 1 auto}.inn-row.many .seg:first-child{flex:1 1 auto;min-width:0}.inn-row.many .seg:last-child{flex:none}.inn-row.many .seg:last-child .segb{padding:0 7px;font-size:12px}
 /* big rosters: the list scrolls and only the handle drags */
 .long{overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}.long>.brow,.long>.lrow{flex:none;min-height:36px;touch-action:pan-y}.long .grip{touch-action:none;padding:8px 12px;margin:-8px 0;cursor:grab}
+/* designated hitter */
+.pos.dh,.gc.dh{background:#F7B944;color:#1b1405}.bchip.dh{background:#F7B944;color:#1b1405}
+.dhpanel{background:rgba(255,255,255,.06);border-radius:8px;padding:7px 9px;margin-bottom:6px;flex:none}.dhpanel.bad{box-shadow:inset 3px 0 0 #F7B944}.dhbad{color:#FBD58A;margin-top:4px;line-height:1.35}
+.dhrules p{margin:0 0 9px;line-height:1.45}
