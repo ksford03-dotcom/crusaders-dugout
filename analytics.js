@@ -3,6 +3,8 @@
    window.CRU_AN in the browser; module.exports in node (for tests). */
 (function (root) {
   "use strict";
+  // innings that runs-allowed rates are quoted over (youth 6, high school 7)
+  const PER = ((typeof globalThis !== "undefined" && globalThis.DM_TEAM) || {}).innings || 6;
 
   const sum = (a, f) => a.reduce((t, x) => t + (f ? f(x) : x), 0);
   const mean = (a) => (a.length ? sum(a) / a.length : NaN);
@@ -201,7 +203,7 @@
     }));
     const list = Object.values(by).map((x) => {
       const ip = x.outs / 3;
-      return { ...x, ip: ipText(x.outs), ipN: ip, era: ip ? (x.er * 6) / ip : null, raInn: ip ? x.r / ip : null, whip: ip ? (x.h + x.bb) / ip : null,
+      return { ...x, ip: ipText(x.outs), ipN: ip, era: ip ? (x.er * PER) / ip : null, raInn: ip ? x.r / ip : null, whip: ip ? (x.h + x.bb) / ip : null,
         bbInn: ip ? x.bb / ip : null, kbb: x.bb ? x.so / x.bb : null, sPct: x.pitches ? x.strikes / x.pitches : null,
         pInn: x.pk ? x.pitches / (x.pk / 3) : null };
     }).sort((a, b) => b.outs - a.outs);
@@ -332,7 +334,7 @@
     L.forEach((x) => {
       const a = advById[x.id] || {}, n = (k) => num(a[k]);
       M[x.id] = { ip: x.ipN, sPct: x.sPct != null ? x.sPct : (n("S%") != null ? n("S%") / 100 : null), fps: n("FPS%") != null ? n("FPS%") / 100 : null,
-        bbInn: x.bbInn, pInn: x.pInn, r6: x.raInn != null ? x.raInn * 6 : null, kbb: x.kbb, so: x.so, bb: x.bb,
+        bbInn: x.bbInn, pInn: x.pInn, r6: x.raInn != null ? x.raInn * PER : null, kbb: x.kbb, so: x.so, bb: x.bb,
         sbInn: n("SB") != null && x.ipN ? n("SB") / x.ipN : null, sbN: n("SB"), hbp: n("HBP"), wp: n("WP"), baa: n("BAA"),
         clean: n("123INN"), zeroBB: n("0BBINN"), loo: n("LOO") };
     });
@@ -360,7 +362,7 @@
       if (m.sPct != null && m.sPct >= 0.6) strengths.push({ sev: m.sPct, title: "Throws strikes", detail: `${P0(m.sPct)} strikes.` });
       if (m.fps != null && m.fps >= 0.6) strengths.push({ sev: m.fps, title: "Gets ahead", detail: `First-pitch strikes ${P0(m.fps)}.` });
       if (m.bbInn != null && m.bbInn <= 0.5 && x.ipN >= 3) strengths.push({ sev: 1 - m.bbInn, title: "Doesn't walk hitters", detail: `${m.bbInn.toFixed(2)} walks per inning.` });
-      if (m.r6 != null && regs.length > 1 && pr("r6", false) >= 0.67 && x.ipN >= 4) strengths.push({ sev: 1, title: "Keeps runs off the board", detail: `${m.r6.toFixed(1)} runs per 6 innings.` });
+      if (m.r6 != null && regs.length > 1 && pr("r6", false) >= 0.67 && x.ipN >= 4) strengths.push({ sev: 1, title: "Keeps runs off the board", detail: `${m.r6.toFixed(1)} runs per ${PER} innings.` });
       if ((m.clean || 0) >= 3) strengths.push({ sev: 0.5, title: "Quick innings", detail: `${m.clean} 1-2-3 innings.` });
       strengths.sort((a, b) => b.sev - a.sev);
       const areas = [
@@ -414,7 +416,7 @@
       const adj = (x) => (x.r + staff * 6) / (x.ipN + 6);
       const best = [...pq].sort((a, b) => adj(a) - adj(b))[0];
       out.push({ tag: "Pitching", tone: "good", title: `${nameOf(best.id)} is your most reliable arm`,
-        text: `${best.ip} IP, ${f1(best.raInn * 6)} runs per 6 innings, ${f1(best.bbInn)} walks/inning${best.pInn ? `, ${Math.round(best.pInn)} pitches/inning` : ""}. Use him in the biggest innings.` });
+        text: `${best.ip} IP, ${f1(best.raInn * PER)} runs per ${PER} innings, ${f1(best.bbInn)} walks/inning${best.pInn ? `, ${Math.round(best.pInn)} pitches/inning` : ""}. Use him in the biggest innings.` });
     }
     // 5. lineup bias
     const H = hitterLines(games), lc = lineupCheck(H);

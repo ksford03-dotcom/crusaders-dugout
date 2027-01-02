@@ -12,6 +12,9 @@
   const TEAM = (typeof globalThis !== "undefined" && globalThis.DM_TEAM) || {};
   const TEAM_NAME = TEAM.name || "TEAM";
   const LEAGUE_LIMIT = TEAM.leagueLimit == null ? null : TEAM.leagueLimit;
+  const INNINGS = TEAM.innings || 4;            // a planned game
+  const PER = TEAM.innings || 6;                // innings that ERA and runs-allowed rates are quoted over
+  const LINEUP = TEAM.lineupSize || null;       // null = everyone bats
   const DEFAULT_NAMES = Array.from({ length: 10 }, (_, i) => `PLAYER ${i + 1}`);
 
   const uid = () => Math.random().toString(36).slice(2, 10);
@@ -43,7 +46,7 @@
       id: o.id || uid(),
       opponent: o.opponent || "",
       date: o.date || todayISO(),
-      innings: o.innings || 4,
+      innings: o.innings || INNINGS,
       plan: o.plan || {},              // { playerId: [pos per inning] }
       battingOrder: o.battingOrder || [],
       out: o.out || {},                // { playerId: reason }
@@ -148,6 +151,8 @@
   const posOf = (gm, pid, inn) => ((gm.plan || {})[pid] || [])[inn] || "";
   const benchIn = (gm, pid) =>
     ((gm.plan || {})[pid] || []).slice(0, gm.innings).filter((x) => x === BENCH).length;
+  // "LUKE G. - 22" → "LUKE G." so two Lukes stay apart; "RYDER - 13" → "RYDER"
+  const firstName = (name) => { const m = String(name || "").match(/^\S+\s+[A-Z]\.(?=\s|$)/); return m ? m[0] : String(name || "").split(" ")[0]; };
   const nameOf = (team, pid) => ((team.roster.find((p) => p.id === pid) || {}).name) || "";
 
   const clonePlan = (plan) => {
@@ -230,7 +235,31 @@
   /*  Auto-fill: fair bench, depth-ordered field                   */
   /* ------------------------------------------------------------ */
   // a pitcher already set for the inning stays on the mound; everyone else is filled in around him
+  /* fillByDepth teams: the nine that best follow the depth chart (lowest total of squared ranks), no bench sharing */
+  function fillByDepth(team, gm, inn) {
+    const list = available(team, gm), plan = clonePlan(gm.plan);
+    const arm = list.find((p) => (plan[p.id] || [])[inn] === "P" && canPlay(team, p.id, "P"));
+    const N = POSITIONS.length, full = 1 << N, OPEN = 1e6;
+    let best = Array(full).fill(Infinity), pick = Array(full).fill(null);
+    best[0] = 0;
+    list.forEach((p) => {
+      const nb = best.slice(), np = pick.slice();
+      POSITIONS.forEach((pos, k) => {
+        if (arm && (pos === "P") !== (p === arm)) return;
+        if (!canPlay(team, p.id, pos)) return;
+        const r = depthRank(team, p.id, pos), c = p === arm ? 0 : (r + 1) * (r + 1);
+        for (let m = 0; m < full; m++) if (!(m & (1 << k)) && best[m] + c < nb[m | (1 << k)]) { nb[m | (1 << k)] = best[m] + c; np[m | (1 << k)] = { id: p.id, pos, prev: pick[m] }; }
+      });
+      best = nb; pick = np;
+    });
+    let top = 0, cost = Infinity;
+    for (let m = 0; m < full; m++) { let gaps = 0; for (let k = 0; k < N; k++) if (!(m & (1 << k))) gaps++; if (best[m] + gaps * OPEN < cost) { cost = best[m] + gaps * OPEN; top = m; } }
+    list.forEach((p) => { if (!plan[p.id]) plan[p.id] = []; plan[p.id][inn] = BENCH; });
+    for (let x = pick[top]; x; x = x.prev) plan[x.id][inn] = x.pos;
+    return { ...gm, plan };
+  }
   function fillInning(team, gm, inn, seed) {
+    if (TEAM.fillByDepth) return fillByDepth(team, gm, inn);
     const list = available(team, gm);
     const plan = clonePlan(gm.plan);
     const arm = list.find((p) => (plan[p.id] || [])[inn] === "P" && canPlay(team, p.id, "P"));
@@ -450,9 +479,9 @@
     L.push(`${team.name}${gm.opponent ? `${gm.home === false ? " @ " : " vs "}${gm.opponent}` : ""} — ${pretty(gm.date)}${gm.time ? " " + fmtTime(gm.time) : ""}`);
     if (gm.location) L.push(gm.location);
     L.push("", "BATTING");
-    order.forEach((id, i) => L.push(`${i + 1}. ${nameOf(team, id)} — ${posOf(gm, id, 0) || "—"}`));
+    (LINEUP ? order.slice(0, LINEUP) : order).forEach((id, i) => L.push(`${i + 1}. ${nameOf(team, id)} — ${posOf(gm, id, 0) || "—"}`));
     L.push("", "BY INNING");
-    order.forEach((id) => L.push(`${nameOf(team, id)}: ${[...Array(gm.innings).keys()].map((i) => posOf(gm, id, i) || "—").join(" / ")}`));
+    order.filter((id, k) => !LINEUP || k < LINEUP || [...Array(gm.innings).keys()].some((i) => { const q = posOf(gm, id, i); return q && q !== BENCH; })).forEach((id) => L.push(`${nameOf(team, id)}: ${[...Array(gm.innings).keys()].map((i) => posOf(gm, id, i) || "—").join(" / ")}`));
     const out = Object.entries(gm.out || {}).map(([id, r]) => `${nameOf(team, id)} (${r})`);
     if (out.length) L.push("", `Out: ${out.join(", ")}`);
     return L.join("\n");
@@ -689,7 +718,7 @@
     out.appearances = Object.values(ap).map((a) => {
       const ip = a.outs / 3;
       return { id: a.id, ...rec(a.games), starts: a.starts, ip: `${Math.floor(a.outs / 3)}.${a.outs % 3}`,
-        era: a.erKnown && ip ? (a.er * 6 / ip) : null, ra6: ip ? (a.r * 6 / ip) : null };
+        era: a.erKnown && ip ? (a.er * PER / ip) : null, ra6: ip ? (a.r * PER / ip) : null };
     }).sort((x, y) => y.n - x.n || (y.w / y.n) - (x.w / x.n));
     return out;
   }
@@ -779,7 +808,7 @@
     const out = {};
     PIT_SUM.forEach((k) => { out[k] = String(t[k]); });
     Object.assign(out, {
-      IP: outsToIp(outs), ERA: f2(t.ER * 6 / ip), WHIP: f3(ip ? (t.H + t.BB) / ip : NaN),
+      IP: outsToIp(outs), ERA: f2(t.ER * PER / ip), WHIP: f3(ip ? (t.H + t.BB) / ip : NaN),
       BAA: f3(t.H / (t.BF - t.BB - t.HBP)), "S%": f2(wavg("S%", "#P")), "FPS%": f2(wavg("FPS%", "BF")),
       "BB/INN": f3(t.BB / ip), "P/IP": (t["#P"] / ip).toFixed(1), "P/BF": f3(t["#P"] / t.BF),
       "K/BF": f3(t.SO / t.BF), "K/BB": f3(t.SO / t.BB),
@@ -988,6 +1017,10 @@
       hits = roster.filter((pl) => iniOf(pl) && iniOf(pl) === ini);
       if (!hits.length) hits = roster.filter((pl) => !iniOf(pl) && first(pl) === ini[0]);
     }
+    if (hits.length > 1 && !p.num) {             // two kids share initials: the last name settles it when we have it
+      const full = (pl) => (show && show[pl.id] && show[pl.id].Name) || "", brief = (x) => x.trim().replace(/^(\S)\S*/, "$1");
+      hits = hits.filter((pl) => full(pl) && sameName(brief(full(pl)), brief(String(p.name))));
+    }
     return hits.length === 1 ? hits[0].id : guest;
   }
 
@@ -1006,6 +1039,7 @@
         return pf && f && (pf === f || (pf.length >= 3 && f.startsWith(pf)) || (f.length >= 3 && pf.startsWith(f)));
       });
       let pick = cands.length === 1 ? cands[0] : cands.find((p) => numOf(p.name) === String(row.number)) || null;
+      if (!pick && cands.length > 1) pick = cands.find((p) => { const m = String(p.name).match(/^\S+\s+([A-Z])\./); return m && m[1] === norm(row.last)[0]; }) || null;
       if (!pick && cands.length > 1) pick = cands.find((p) => firstOf(p.name) === f) || null;
       if (pick) taken.add(pick.id);
       return { row, playerId: pick ? pick.id : null };
@@ -1019,7 +1053,7 @@
   };
 
   const api = {
-    BENCH, INFIELD, OUTFIELD, POSITIONS, OUT_REASONS, DEFAULT_NAMES,
+    INNINGS, PER, LINEUP, firstName, BENCH, INFIELD, OUTFIELD, POSITIONS, OUT_REASONS, DEFAULT_NAMES,
     uid, todayISO, addDays, pretty, posKind,
     makeGame, makeTeam, defaultDepth, normalizeTeam, normalizeGame,
     canPlay, depthRank, isOut, available, posOf, benchIn, nameOf,

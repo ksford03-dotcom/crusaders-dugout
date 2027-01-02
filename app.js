@@ -62,7 +62,7 @@
 
     // keep a copy on the phone so the lineup opens with no signal
     useEffect(() => {
-      if (!team && !games) return;
+      if ((!team && !games) || window.DM_SIGNED_OUT) return;
       try { localStorage.setItem(CACHE, JSON.stringify({ team, games, stats, arms })); } catch (e) {}   // ratings retired: never cached
     }, [team, games, ratings, stats, arms]);
 
@@ -85,7 +85,7 @@
     }, []);
 
     useEffect(() => {
-      if (!sb) return;
+      if (!sb || (TEAM.private && !auth.email)) return;   // a private team has nothing to load until a coach signs in
       let alive = true;
       const slow = setTimeout(() => { if (alive) setPhase((p) => (p === "loading" ? "slow" : p)); }, 10000);
       loadAll().then(() => clearTimeout(slow));
@@ -115,7 +115,7 @@
       document.addEventListener("visibilitychange", wake);
       window.addEventListener("online", loadAll);
       return () => { alive = false; clearTimeout(slow); sb.removeChannel(ch); document.removeEventListener("visibilitychange", wake); window.removeEventListener("online", loadAll); };
-    }, [loadAll]);
+    }, [loadAll, TEAM.private ? auth.email : null]);
 
     const flush = useCallback((path) => {
       if (!sb) return;
@@ -215,6 +215,7 @@
     const [email, setEmail] = useState(null);
     const [isEditor, setIsEditor] = useState(false);
     const [teams, setTeams] = useState([]);   // teams this coach can edit
+    const [denied, setDenied] = useState(false);   // the database answered: not on this team's list
     const [ready, setReady] = useState(!sb);
     const emailRef = useRef(null);
 
@@ -226,6 +227,9 @@
       const mine = error ? [] : (data || []).map((t) => t.id);
       setTeams(mine.filter((id) => TEAMS[id]));
       setIsEditor(mine.includes(TEAM.id));
+      const no = !error && !mine.includes(TEAM.id);
+      setDenied(no);
+      if (no && TEAM.private) try { localStorage.removeItem(CACHE); } catch (x) {}
       setReady(true);
     }, []);
 
@@ -244,8 +248,11 @@
       const { error } = await sb.auth.updateUser({ password: pw });
       return error ? error.message : null;
     };
-    const signOut = async () => { await sb.auth.signOut(); };
-    return { email, isEditor, teams, ready, emailRef, signIn, changePassword, signOut };
+    const signOut = async () => {
+      await sb.auth.signOut();
+      if (TEAM.private) { try { localStorage.removeItem(CACHE); } catch (x) {} window.DM_SIGNED_OUT = true; location.reload(); }   // leave nothing on the phone
+    };
+    return { denied, email, isEditor, teams, ready, emailRef, signIn, changePassword, signOut };
   }
 
 
@@ -395,7 +402,7 @@
       const gm = C.makeGame({
         opponent: o.opponent || "",
         date: o.date || (g ? C.addDays(g.date, 7) : C.todayISO()),
-        innings: o.innings || (src ? src.innings : g ? g.innings : 4),
+        innings: o.innings || (src ? src.innings : g ? g.innings : C.INNINGS),
         battingOrder: src ? src.battingOrder.slice() : g ? g.battingOrder.slice() : team.roster.map((p) => p.id),
         plan: src ? JSON.parse(JSON.stringify(src.plan)) : {},
         out: src ? { ...src.out } : {},
@@ -430,7 +437,10 @@
 
     /* ---- screens that replace the app ---- */
     let body;
-    if (S.phase === "nodb") body = html`<${Notice} title="Couldn't start">The database library didn't load. Check your signal and reopen the app. If it keeps happening, the setup in config.js needs a look.<//>`;
+    // private team: coaches only. With no signal, a phone that was signed in still shows its last copy.
+    const locked = TEAM.private && S.phase !== "nodb" && (A.denied || (!A.email && (!A.ready || !team || navigator.onLine !== false)));
+    if (locked) body = html`<div className="season"><${Notice} title=${!A.ready ? "Checking sign-in…" : A.denied ? "Not on the coaches list" : `${TEAM.label} coaches only`}>${!A.ready ? null : html`<div style=${{ marginBottom: 12 }}>${A.denied ? "This login works, but it hasn't been added to this team." : "Sign in to see the team."}</div><div style=${{ textAlign: "left" }}><${SignIn} A=${A} /></div>`}<//></div>`;
+    else if (S.phase === "nodb") body = html`<${Notice} title="Couldn't start">The database library didn't load. Check your signal and reopen the app. If it keeps happening, the setup in config.js needs a look.<//>`;
     else if (S.phase === "loading") body = html`<${Notice} title="Loading the lineup…">Pulling the shared lineup.<//>`;
     else if (S.phase === "slow" && !team) body = html`<${Notice} title="Still loading">The shared lineup hasn't answered yet. Check your signal and give it a moment.<//>`;
     else if (!team) body = html`<${Notice} title="No roster yet">${!canEdit ? html`<div>An editor needs to set up the roster first.</div><div style=${{ marginTop: 12 }}><${Chip} kind="blue" onClick=${() => setSheet("setup")}>Sign in<//></div>` : html`<${Chip} kind="blue" onClick=${guard(() => { const t = C.makeTeam(); const gm = C.makeGame({ battingOrder: t.roster.map((p) => p.id) }); t.order = [gm.id]; t.activeId = gm.id; S.setTeam(t); S.addGameDoc(gm); })}>Create the ${TEAM.label} roster<//>`}<//>`;
@@ -448,9 +458,9 @@
 
     return html`
       <div className="app">
-        <${Header} ...${ctx} note=${note} />
+        <${Header} ...${ctx} g=${locked ? null : g} locked=${locked} note=${note} />
         <main className=${"main" + (tab === "season" || tab === "insights" || tab === "arms" ? " scroll" : "")}>${body}</main>
-        <${TabBar} tab=${tab} setTab=${setTab} />
+        ${locked ? null : html`<${TabBar} tab=${tab} setTab=${setTab} />`}
         ${sheet === "teams" && html`<${TeamsSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "setup" && html`<${SetupSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "card" && g && html`<${CardSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
@@ -471,8 +481,8 @@
   /* ============================================================ */
   /*  Header + tabs                                                */
   /* ============================================================ */
-  function Header({ team, g, S, A, note, setSheet }) {
-    const name = (team && team.name) || TEAM.name;
+  function Header({ team, g, S, A, note, setSheet, locked }) {
+    const name = (!locked && team && team.name) || TEAM.name;
     const ago = (t) => { if (!t) return ""; const n = Math.round((Date.now() - t) / 1000); return n < 5 ? "just now" : n < 60 ? n + "s" : Math.round(n / 60) + "m"; };
     return html`<header className="hdr">
       <img src=${window.CRU_LOGO} alt="" className="crest" />
@@ -483,11 +493,11 @@
           ${g ? html`<span>${g.opponent ? (g.home === false ? "@ " : "vs ") + g.opponent : "No opponent"} · ${C.pretty(g.date)}${g.time ? " " + C.fmtTime(g.time) : ""}${g.status === "final" ? " · final" : ""}</span>` : null}
           ${note ? html`<span className="note">${note}</span>` : html`<span className=${"dot " + S.phase}></span>`}
           ${S.lastSync && !note ? html`<span className="dim">${ago(S.lastSync)}</span>` : null}
-          ${!A.ready ? null : !A.email ? html`<span className="lock">View only</span>` : !A.isEditor ? html`<span className="lock">Not an editor</span>` : null}
+          ${!A.ready ? null : !A.email ? html`<span className="lock">${TEAM.private ? "Signed out" : "View only"}</span>` : !A.isEditor ? html`<span className="lock">Not an editor</span>` : null}
         </div>
       </div>
-      <button className="hbtn" onClick=${() => setSheet("card")}>Card</button>
-      <button className="hbtn" onClick=${() => setSheet("setup")}>Setup</button>
+      ${locked ? null : html`<button className="hbtn" onClick=${() => setSheet("card")}>Card</button>
+      <button className="hbtn" onClick=${() => setSheet("setup")}>Setup</button>`}
     </header>`;
   }
 
@@ -543,11 +553,11 @@
     };
     const { drag, bind, ghost } = useDrag((a, b) => canEdit ? onDrop(a, b) : say("View only"));
 
-    const short = (n) => n.length > 9 ? n.split(" ")[0].slice(0, 9) : n;
+    const short = (n) => n.length > 9 ? C.firstName(n).slice(0, 9) : n;
     const nextUp = (pos) => C.nextUp(team, g, inn, pos);
 
     return html`<div className="dug">
-      <div className="row inn-row">
+      <div className=${"row inn-row" + (g.innings >= 6 ? " many" : "")}>
         <div className="seg">
           ${[...Array(g.innings).keys()].map((i) => html`<button key=${i} className=${"segb" + (i === inn ? " on" : "")} onClick=${() => setGame(g.id, (gm) => ({ ...gm, inning: i }))}>${i + 1}</button>`)}
           <button className="segb plus" title="Add an inning" onClick=${() => setGame(g.id, (gm) => C.addInning(team, gm))}>+</button>
@@ -588,12 +598,12 @@
           ${benched.map((p) => html`<div key=${p.id} className=${"bchip" + (drag && drag.over === "player:" + p.id ? " over" : "")} data-drop=${"player:" + p.id}
               ...${bind("player:" + p.id, p.name, () => setPick({ pid: p.id }))}>${short(p.name)}<small>${C.benchIn(g, p.id)} sat</small></div>`)}
         </div>`
-      : html`<div className="lineup">
+      : html`<div className=${"lineup" + (C.LINEUP ? " long" : "")}>
           ${C.orderedRoster(team, g).filter((p) => !C.isOut(g, p.id)).map((p, i) => {
             const pos = C.posOf(g, p.id, inn);
             const nxt = inn + 1 < g.innings ? C.posOf(g, p.id, inn + 1) : null;
             return html`<button key=${p.id} className="lrow" onClick=${() => setPick({ pid: p.id })}>
-              <span className="num">${i + 1}</span><span className="nm">${p.name}</span>
+              <span className="num">${C.LINEUP && i >= C.LINEUP ? "–" : i + 1}</span><span className="nm">${p.name}</span>
               ${nxt != null ? html`<span className="nxt">${inn + 2}: ${nxt || "—"}</span>` : null}
               <${Pos} pos=${pos} />
             </button>`;
@@ -601,7 +611,7 @@
         </div>`}
 
       <div className="row tools">
-        ${!audit.ok ? html`<span className="warn">${audit.empty.length ? "Open: " + audit.empty.join(" ") : audit.unset.length ? "No spot: " + audit.unset.map((p) => p.name.split(" ")[0]).join(", ") : audit.illegal[0] || "Doubled up"}</span>` : html`<span className="okay">Inning ${inn + 1} set</span>`}
+        ${!audit.ok ? html`<span className="warn">${audit.empty.length ? "Open: " + audit.empty.join(" ") : audit.unset.length ? "No spot: " + audit.unset.map((p) => C.firstName(p.name)).join(", ") : audit.illegal[0] || "Doubled up"}</span>` : html`<span className="okay">Inning ${inn + 1} set</span>`}
         <${Chip} small on=${carry} onClick=${() => setCarry(!carry)}>${carry ? "✓ " : ""}Carry<//>
         ${inn + 1 < g.innings
           ? html`<${Chip} small kind="blue" onClick=${() => setGame(g.id, (gm) => ({ ...C.copyInning(gm, inn, inn + 1), inning: inn + 1 }))}>Repeat → ${inn + 2}<//>`
@@ -620,7 +630,7 @@
     const others = C.available(team, g).filter((p) => !C.canPlay(team, p.id, pos) && C.posOf(g, p.id, inn) !== pos);
     const cur = C.available(team, g).find((p) => C.posOf(g, p.id, inn) === pos);
     return html`<${Sheet} title=${"Who plays " + pos + " in inning " + (inn + 1) + "?"} onClose=${onClose}>
-      ${cur ? html`<div className="dim small" style=${{ marginBottom: 6 }}>Now: ${cur.name}. Whoever you pick swaps into ${pos}; ${cur.name.split(" ")[0]} takes their spot.</div>` : null}
+      ${cur ? html`<div className="dim small" style=${{ marginBottom: 6 }}>Now: ${cur.name}. Whoever you pick swaps into ${pos}; ${C.firstName(cur.name)} takes their spot.</div>` : null}
       <div className="list">
         ${list.map((c, i) => html`<button key=${c.id} className="prow" onClick=${() => onPick(c.id)}>
           <span className="nm">${c.name}</span>
@@ -642,7 +652,7 @@
           const okp = C.canPlay(team, pid, pos);
           const holder = C.available(team, g).find((x) => x.id !== pid && C.posOf(g, x.id, inn) === pos);
           return html`<button key=${pos} className=${"pbtn " + C.posKind(pos) + (okp ? "" : " off") + (pos === cur ? " cur" : "")} onClick=${() => onPick(pos)}>
-            <b>${pos}</b><small>${pos === BENCH ? "" : holder ? "↔ " + holder.name.split(" ")[0] : "open"}</small>
+            <b>${pos}</b><small>${pos === BENCH ? "" : holder ? "↔ " + C.firstName(holder.name) : "open"}</small>
           </button>`;
         })}
       </div>
@@ -660,7 +670,7 @@
     const audits = [...Array(N).keys()].map((i) => C.inningAudit(team, g, i));
     return html`<div className="plan">
       <div className="row tools top">
-        <${Chip} small kind="blue" onClick=${() => setGame(g.id, (gm) => C.autoRotate(team, gm, C.seasonBenchSeed(team, games, gm.id)))}>Auto-rotate<//>
+        <${Chip} small kind="blue" onClick=${() => setGame(g.id, (gm) => C.autoRotate(team, gm, C.seasonBenchSeed(team, games, gm.id)))}>${TEAM.fillByDepth ? "Fill from depth" : "Auto-rotate"}<//>
         <${Chip} small onClick=${() => setGame(g.id, (gm) => C.addInning(team, gm))}>+ Inning<//>
         ${N > 1 ? html`<${Chip} small onClick=${() => setGame(g.id, (gm) => C.dropInning(gm))}>− Inning<//>` : null}
         <span className="dim small grow right">rows in batting order</span>
@@ -676,11 +686,11 @@
         ${rows.map((p) => {
           const isOut = C.isOut(g, p.id);
           return html`<${React.Fragment} key=${p.id}>
-            <div className=${"gn" + (isOut ? " faded" : "")}>${p.name}${isOut ? html`<small> out</small>` : null}</div>
+            <div className=${"gn" + (isOut ? " faded" : "")}>${N >= 6 ? C.firstName(p.name) : p.name}${isOut ? html`<small> out</small>` : null}</div>
             ${[...Array(N).keys()].map((i) => {
               const pos = C.posOf(g, p.id, i);
               const bad = pos && pos !== BENCH && !C.canPlay(team, p.id, pos);
-              return html`<button key=${i} className=${"gc " + C.posKind(pos) + (pos ? "" : " empty") + (bad ? " bad" : "")} disabled=${isOut} onClick=${() => setCell({ pid: p.id, inn: i })}>${isOut ? "" : pos || "+"}</button>`;
+              return html`<button key=${i} className=${"gc " + C.posKind(pos) + (pos ? "" : " empty") + (bad ? " bad" : "")} disabled=${isOut} onClick=${() => setCell({ pid: p.id, inn: i })}>${isOut ? "" : pos === BENCH && N >= 6 ? "–" : pos || "+"}</button>`;
             })}
             <div className=${"gs" + (C.benchIn(g, p.id) === 0 && !isOut ? " zero" : "")}>${isOut ? "" : C.benchIn(g, p.id)}</div>
           <//>`;
@@ -708,13 +718,13 @@
       setGame(g.id, (gm) => ({ ...gm, battingOrder: [...moved, ...outs.map((p) => p.id)] }));
     });
     return html`<div className="bat">
-      <div className="row tools top"><span className="dim small grow">Drag a name to move him.</span>
+      <div className="row tools top"><span className="dim small grow">${C.LINEUP ? `Drag ⋮⋮ to set the order. First ${C.LINEUP} bat.` : "Drag a name to move him."}</span>
         <${Chip} small kind="blue" onClick=${() => setSheet("suggest")}>Suggest order<//>
-        <${Chip} small onClick=${() => setGame(g.id, (gm) => ({ ...gm, battingOrder: [...ids.slice(3), ...ids.slice(0, 3), ...outs.map((p) => p.id)] }))}>Rotate 3<//></div>
-      <div className="blist">
-        ${inPlay.map((p, i) => html`<div key=${p.id} className=${"brow" + (drag && drag.over === "bat:" + p.id ? " over" : "") + (drag && drag.key === "bat:" + p.id ? " lifting" : "")} data-drop=${"bat:" + p.id} ...${bind("bat:" + p.id, p.name)}>
-          <span className="num">${i + 1}</span><span className="nm">${p.name}</span><span className="grip">⋮⋮</span><${Pos} pos=${C.posOf(g, p.id, 0)} small />
-        </div>`)}
+        ${C.LINEUP ? null : html`<${Chip} small onClick=${() => setGame(g.id, (gm) => ({ ...gm, battingOrder: [...ids.slice(3), ...ids.slice(0, 3), ...outs.map((p) => p.id)] }))}>Rotate 3<//>`}</div>
+      <div className=${"blist" + (C.LINEUP ? " long" : "")}>
+        ${inPlay.map((p, i) => html`<${React.Fragment} key=${p.id}>${i === C.LINEUP ? html`<div className="dim small" style=${{ margin: "8px 2px 4px" }}>Not in the order</div>` : null}<div className=${"brow" + (C.LINEUP && i >= C.LINEUP ? " faded" : "") + (drag && drag.over === "bat:" + p.id ? " over" : "") + (drag && drag.key === "bat:" + p.id ? " lifting" : "")} data-drop=${"bat:" + p.id} ...${C.LINEUP ? {} : bind("bat:" + p.id, p.name)}>
+          <span className="num">${C.LINEUP && i >= C.LINEUP ? "–" : i + 1}</span><span className="nm">${p.name}</span><span className="grip" ...${C.LINEUP ? bind("bat:" + p.id, p.name) : {}}>⋮⋮</span><${Pos} pos=${C.posOf(g, p.id, 0)} small />
+        </div><//>`)}
         ${outs.map((p) => html`<div key=${p.id} className="brow faded"><span className="num">–</span><span className="nm">${p.name}</span><span className="dim small">${g.out[p.id]}</span></div>`)}
       </div>
       ${ghost}
@@ -745,10 +755,10 @@
     const nu = C.nextUp(team, g, inn, pos);
     return html`<div className="depth">
       <div className="posrow">${POSITIONS.map((q) => html`<button key=${q} className=${"pchip " + C.posKind(q) + (q === pos ? " on" : "")} onClick=${() => setPos(q)}>${q}<small>${(team.depth[q] || []).length}</small></button>`)}</div>
-      <div className="row tools top"><span className="dim small">${pos}: drag to rank. ${nu ? `Next up this inning: ${nu.name}` : "Everyone's in or out."}</span></div>
-      <div className="blist">
-        ${on.map((p, i) => html`<div key=${p.id} className=${"brow" + (drag && drag.over === "d:" + p.id ? " over" : "") + (drag && drag.key === "d:" + p.id ? " lifting" : "")} data-drop=${"d:" + p.id} ...${bind("d:" + p.id, p.name)}>
-          <span className="num">${i + 1}</span><span className="nm">${p.name}</span><span className="grip">⋮⋮</span>
+      <div className="row tools top"><span className="dim small">${pos}: drag ${C.LINEUP ? "⋮⋮ " : ""}to rank. ${nu ? `Next up this inning: ${nu.name}` : "Everyone's in or out."}</span></div>
+      <div className=${"blist" + (C.LINEUP ? " long" : "")}>
+        ${on.map((p, i) => html`<div key=${p.id} className=${"brow" + (drag && drag.over === "d:" + p.id ? " over" : "") + (drag && drag.key === "d:" + p.id ? " lifting" : "")} data-drop=${"d:" + p.id} ...${C.LINEUP ? {} : bind("d:" + p.id, p.name)}>
+          <span className="num">${i + 1}</span><span className="nm">${p.name}</span><span className="grip" ...${C.LINEUP ? bind("d:" + p.id, p.name) : {}}>⋮⋮</span>
           <button className="xb" onClick=${(e) => { e.stopPropagation(); toggle(p.id); }} onPointerDown=${(e) => e.stopPropagation()} title="Take off this chart">✕</button>
         </div>`)}
         ${off.length ? html`<div className="dim small" style=${{ margin: "6px 2px 2px" }}>Not on the ${pos} chart</div>` : null}
@@ -885,7 +895,7 @@
       const added = [];
       chosen.forEach((r) => {
         if (r.action === "add" || r.action === "maybe") {
-          const gm = C.makeGame({ ...fields(r), innings: base ? base.innings : 4, battingOrder: base ? base.battingOrder.slice() : team.roster.map((p) => p.id) });
+          const gm = C.makeGame({ ...fields(r), innings: base ? base.innings : C.INNINGS, battingOrder: base ? base.battingOrder.slice() : team.roster.map((p) => p.id) });
           S.addGameDoc(gm); added.push(gm);
         } else if (r.action === "update" && r.matchId) {
           S.setGame(r.matchId, (x) => ({ ...x, ...fields(r) }));
@@ -960,7 +970,7 @@
   const L = window.CRU_LINEUP;
 
   function SuggestSheet({ team, g, ordered, stats, setGame, canEdit, say, onClose }) {
-    const [rotate, setRotate] = useState(true);
+    const [rotate, setRotate] = useState(!C.LINEUP);
     const [style, setStyle] = useState(() => { try { return localStorage.getItem(KEY(TEAM.id, "lineupStyle")) || "balanced"; } catch (e) { return "balanced"; } });
     const [pins, setPins] = useState({});
     const [choosing, setChoosing] = useState(null);   // kid whose spot picker is open
@@ -969,7 +979,8 @@
     const [res, setRes] = useState(null);
     const run = useRef(0);
 
-    const players = C.orderedRoster(team, g).filter((p) => !C.isOut(g, p.id));
+    const active = C.orderedRoster(team, g).filter((p) => !C.isOut(g, p.id));
+    const players = C.LINEUP ? active.slice(0, C.LINEUP) : active, sitting = active.slice(players.length);   // orders the hitters already in the lineup
     const gi = ordered.findIndex((x) => x.id === g.id);
     const past = ordered.slice(0, Math.max(0, gi)).filter((x) => x.date <= g.date);
 
@@ -990,7 +1001,7 @@
     const use = () => {
       if (!res) return;
       const outs = (g.battingOrder || []).filter((id) => C.isOut(g, id));
-      setGame(g.id, (x) => ({ ...x, battingOrder: [...res.order.map((o) => o.id), ...outs] }));
+      setGame(g.id, (x) => ({ ...x, battingOrder: [...res.order.map((o) => o.id), ...sitting.map((p) => p.id), ...outs] }));
       say("Batting order updated"); onClose();
     };
 
@@ -1006,6 +1017,7 @@
     const limit = g.runLimit === undefined ? LIMIT : g.runLimit;
 
     return html`<${Sheet} title="Suggested batting order" onClose=${onClose} tall>
+      ${C.LINEUP ? html`<div className="small" style=${{ marginBottom: 8 }}>Orders the ${players.length} hitters at the top of your Batting tab. To change who bats, drag names there first.</div>` : null}
       <div className="ins-seg" style=${{ marginBottom: 6 }}>
         ${[["balanced", "Strength throughout"], ["max", "Best bats on top"]].map(([v, l]) => html`<button key=${v} className=${style === v ? "on" : ""} onClick=${() => pickStyle(v)}>${l}</button>`)}
       </div>
@@ -1327,7 +1339,7 @@
           ${ins.appearances && ins.appearances.length ? html`<div className="dim small" style=${{ fontWeight: 700, margin: "10px 0 3px" }}>When he pitches at all (start or relief)</div>
           ${ins.appearances.map((r) => html`<div key=${"a" + r.id}>
             <${Row} label=${nameOf(r.id)} r=${r} />
-            <div className="dim small" style=${{ margin: "-2px 0 4px 2px" }}>${r.ip} IP${r.starts ? ` · ${r.starts} start${r.starts === 1 ? "" : "s"}` : ""}${r.era != null ? ` · ERA ${r.era.toFixed(2)}` : ""}${r.ra6 != null && r.era != null ? ` · ${r.ra6.toFixed(1)} runs per 6 inn` : ""}</div>
+            <div className="dim small" style=${{ margin: "-2px 0 4px 2px" }}>${r.ip} IP${r.starts ? ` · ${r.starts} start${r.starts === 1 ? "" : "s"}` : ""}${r.era != null ? ` · ERA ${r.era.toFixed(2)}` : ""}${r.ra6 != null && r.era != null ? ` · ${r.ra6.toFixed(1)} runs per ${C.PER} inn` : ""}</div>
           </div>`)}` : null}
           ${ins.noStarter && ins.starters.length ? html`<div className="dim small">${ins.noStarter} game${ins.noStarter === 1 ? "" : "s"} with no starter recorded.</div>` : null}
           <div className="dim small" style=${{ marginTop: 4 }}>For games run in this app, the starter is whoever is at P in the 1st inning.</div>
@@ -1375,7 +1387,7 @@
     GP: "Games pitched", GS: "Games started", IP: "Innings pitched (.1 = one out, .2 = two outs)", BF: "Batters faced", "#P": "Total pitches",
     W: "Wins", L: "Losses", SV: "Saves", H: "Hits allowed", R: "Runs allowed", ER: "Earned runs (not caused by errors)",
     BB: "Walks issued", SO: "Strikeouts", K: "Strikeouts", "K-L": "Strikeouts looking", HBP: "Batters hit", WP: "Wild pitches", BK: "Balks",
-    ERA: "Earned runs per 6 innings", WHIP: "Walks + hits per inning", BAA: "Opponents' batting average",
+    ERA: `Earned runs per ${C.PER} innings`, WHIP: "Walks + hits per inning", BAA: "Opponents' batting average",
     "S%": "Strike %: share of pitches that were strikes", "FPS%": "First-pitch strike %", "BB/INN": "Walks per inning",
     "0BBINN": "Innings with no walks", "123INN": "1-2-3 innings", "<13": "Innings finished in under 13 pitches",
     "P/IP": "Pitches per inning", "P/BF": "Pitches per batter", "K/BF": "Strikeouts per batter faced", "K/BB": "Strikeouts per walk",
@@ -1621,8 +1633,8 @@
         setMsg(err || "Password changed."); if (!err) { setNewPw(""); setShowChange(false); }
       };
       return html`<div className=${"panel" + (A.isEditor ? "" : " red")}>
-        <b>${A.isEditor ? `Signed in as a ${TEAM.label} coach` : "Signed in, view only"}</b>
-        <div className="dim small" style=${{ margin: "4px 0 8px" }}>${A.email}${A.isEditor ? "" : " isn't a coach on this team, so you can look but not change anything."}</div>
+        <b>${A.isEditor ? `Signed in as a ${TEAM.label} coach` : TEAM.private ? "Signed in" : "Signed in, view only"}</b>
+        <div className="dim small" style=${{ margin: "4px 0 8px" }}>${A.email}${A.isEditor ? "" : (TEAM.private ? " isn't a coach on this team." : " isn't a coach on this team, so you can look but not change anything.")}</div>
         <div className="row">
           <button className="chip sm" onClick=${() => A.signOut()}>Sign out</button>
           <button className="chip sm" onClick=${() => { setShowChange(!showChange); setMsg(""); }}>Change password</button>
@@ -1642,7 +1654,7 @@
       if (err) setMsg(err); else setPw("");
     };
     return html`<form className="panel red" onSubmit=${go}>
-      <b>View only.</b> Coaches sign in to make changes.
+      ${TEAM.private ? html`<b>Coach sign-in</b>` : html`<b>View only.</b> Coaches sign in to make changes.`}
       <input id="signin-email" type="email" autoComplete="username" inputMode="email" value=${email} onChange=${(e) => setEmail(e.target.value)} placeholder="Email" style=${{ width: "100%", marginTop: 8 }} />
       <div className="row" style=${{ marginTop: 6 }}>
         <input id="signin-password" type="password" autoComplete="current-password" value=${pw} onChange=${(e) => setPw(e.target.value)} placeholder="Password" style=${{ flex: 1 }} />

@@ -188,7 +188,7 @@
   /* ---------- pitching ---------- */
   const PCOLS = [
     ["ipN", "IP", (x) => x.ip, false],
-    ["r6", "R/6", (x) => f1(x.raInn * 6), true],
+    ["r6", "R/" + C.PER, (x) => f1(x.raInn * C.PER), true],
     ["era", "ERA", (x) => f1(x.era), true],
     ["whip", "WHIP", (x) => (x.whip == null ? "–" : x.whip.toFixed(2)), true],
     ["bbInn", "BB/inn", (x) => (x.bbInn == null ? "–" : x.bbInn.toFixed(2)), true],
@@ -219,7 +219,7 @@
         <thead><tr><th className="stick">Pitcher</th>${PCOLS.map(([k, l]) => html`<th key=${k} className=${sort === k ? "on" : ""} onClick=${() => setSort(k)}>${l}</th>`)}<th>1st-pitch strike%</th></tr></thead>
         <tbody>${list.map((x) => html`<tr key=${x.id} onClick=${() => pick(x.id)} className=${who === x.id ? "sel" : ""}><td className="stick">${nameOf(x.id)}</td>${PCOLS.map(([k, , f]) => html`<td key=${k}>${f(x)}</td>`)}<td>${fps(x.id) || "–"}</td></tr>`)}</tbody>
       </table></div>
-      <div className="dim small" style=${{ margin: "4px 0 10px" }}>R/6 = runs allowed per 6 innings (earned or not; youth defense matters). Tap a column to sort; tap a pitcher for his card.</div>
+      <div className="dim small" style=${{ margin: "4px 0 10px" }}>R/${C.PER} = runs allowed per ${C.PER} innings (earned or not; ${C.PER === 6 ? "youth defense" : "defense"} matters). Tap a column to sort; tap a pitcher for his card.</div>
       ${who ? html`<${PitcherCard} id=${who} P=${P} PD=${PD} adv=${adv(who)} nameOf=${nameOf} onReport=${onReport} />` : null}
       <div className="row" style=${{ justifyContent: "space-between", alignItems: "center", margin: "12px 0 6px", gap: 8 }}>
         <div className="ins-sub" style=${{ margin: 0 }}>Every outing: strikes vs runs</div>
@@ -261,7 +261,7 @@
     return html`<div className="ins-pcard">
       <div className="row" style=${{ justifyContent: "space-between", alignItems: "baseline" }}><b style=${{ fontSize: 16 }}>${nameOf(id)}</b><span className="dim small">${x.app} outings · ${x.gs} starts${x.gs ? ` (${x.w}-${x.l})` : ""}</span></div>
       <div className="ins-line">
-        ${[["IP", x.ip], ["R/6", f1(x.raInn * 6)], ["ERA", f1(x.era)], ["WHIP", x.whip == null ? "–" : x.whip.toFixed(2)], ["Strike%", pct(x.sPct)], ["BB/inn", x.bbInn == null ? "–" : x.bbInn.toFixed(2)], ["K", x.so], ["P/inn", f1(x.pInn)]].map(([k, v]) => html`<div key=${k}><small>${k}</small><b>${v}</b></div>`)}
+        ${[["IP", x.ip], ["R/" + C.PER, f1(x.raInn * C.PER)], ["ERA", f1(x.era)], ["WHIP", x.whip == null ? "–" : x.whip.toFixed(2)], ["Strike%", pct(x.sPct)], ["BB/inn", x.bbInn == null ? "–" : x.bbInn.toFixed(2)], ["K", x.so], ["P/inn", f1(x.pInn)]].map(([k, v]) => html`<div key=${k}><small>${k}</small><b>${v}</b></div>`)}
       </div>
       ${adv ? html`<div className="ins-adv">${[["1st-pitch strikes", g("FPS%") && Math.round(parseFloat(g("FPS%"))) + "%"], ["Opp. AVG", g("BAA")], ["1-2-3 innings", g("123INN")], ["Leadoff outs", g("LOO")], ["No-walk innings", g("0BBINN")], ["Steals allowed", g("SB")], ["HBP", g("HBP")], ["Wild pitches", g("WP")]].filter((q) => q[1] != null).map(([k, v]) => html`<span key=${k}><small>${k}</small> <b>${v}</b></span>`)}</div>` : null}
       ${outs.length ? html`<div className="dim small">Pitch counts: ${avgP} per outing on average, longest ${longest}.</div>` : null}

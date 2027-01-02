@@ -367,3 +367,8 @@ select{font:inherit;color:var(--chalk);background:rgba(255,255,255,.08);border:1
 
 .ins-sec select[aria-label="Player"]{max-width:none}
 .armsets{display:flex;gap:6px;overflow-x:auto;padding-bottom:8px;margin-bottom:4px}.armsets .chip{flex:none}
+
+/* long games: keep the inning buttons and the Field/Lineup switch on one phone-width row */
+.inn-row.many{gap:5px}.inn-row.many .segb{padding-left:0;padding-right:0;min-width:25px;flex:1 1 auto}.inn-row.many .seg:first-child{flex:1 1 auto;min-width:0}.inn-row.many .seg:last-child{flex:none}.inn-row.many .seg:last-child .segb{padding:0 7px;font-size:12px}
+/* big rosters: the list scrolls and only the handle drags */
+.long{overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}.long>.brow,.long>.lrow{flex:none;min-height:36px;touch-action:pan-y}.long .grip{touch-action:none;padding:8px 12px;margin:-8px 0;cursor:grab}

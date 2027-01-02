@@ -48,6 +48,7 @@
     const word = (s) => (s.state === "ready" ? `Up to ${s.max}` : s.state === "today" ? `${s.today} thrown` : `Back ${dmd(s.free)}`);
     const why = (s) => (s.state === "today" ? `${s.left} left if he's still in this game. If he's done, he's back ${dmd(s.nextIfDone)}.`
       : s.state === "rest" ? (s.third ? "Pitched the last two days. Nobody should pitch three days in a row." : `Threw ${s.why.n} on ${dmd(s.why.d)}, so he needs ${days(W.restFor(s.why.n, s.rule))} off.`)
+      : s.third ? "Pitched the last two days. The rest chart allows it, but think about a day off."
       : s.last ? `Last pitched ${dmd(s.last.d)} (${s.last.n}).` : "No pitches recorded.");
     return html`<div>
       <div className="row" style=${{ gap: 6, marginBottom: 8, alignItems: "center" }}>
@@ -70,14 +71,14 @@
           ${open === s.id ? html`<div className="armmore">
             <div className="kv"><span>Last 7 days</span><b>${s.week} pitches</b><span>Innings, last 12 months</span><b className=${s.yearInn > W.YEAR_INNINGS - 15 ? "ltxt" : ""}>${s.yearInn.toFixed(1)} of ${W.YEAR_INNINGS}</b></div>
             ${Object.keys(totals[s.id] || {}).filter((d) => d <= date && totals[s.id][d].n > 0).sort().reverse().slice(0, 5).map((d) => html`<div key=${d} className="small dim">${dmd(d)}: ${totals[s.id][d].n} pitches</div>`)}
-            <button className=${"chip sm" + (arms.tight[s.id] ? " on" : "")} style=${{ marginTop: 8 }} disabled=${!canEdit} onClick=${() => setArms((a) => { const t = { ...a.tight }; if (t[s.id]) delete t[s.id]; else t[s.id] = true; return { ...a, tight: t }; })}>${arms.tight[s.id] ? "✓ " : ""}Use the tighter limit (50 max)</button>
+            <button className=${"chip sm" + (arms.tight[s.id] ? " on" : "")} style=${{ marginTop: 8 }} disabled=${!canEdit} onClick=${() => setArms((a) => { const t = { ...a.tight }; if (t[s.id]) delete t[s.id]; else t[s.id] = true; return { ...a, tight: t }; })}>${arms.tight[s.id] ? "✓ " : ""}Use the tighter limit (${W.RULES.tight.max} max)</button>
           </div>` : null}
         </div>`)}
       </div>
       ${!ids.length ? html`<div className="dim">Add pitchers to the P list on the Depth tab.</div>` : null}
       <div className="sec-t">Where to stop</div>
-      <div className="armstop">${[["20", "can pitch tomorrow"], ["35", "1 day off"], ["50", "2 days off"], ["65", "3 days off"], ["75", "4 days off, day's limit"]].map(([n, t]) => html`<div key=${n}><b>${n}</b><span>${t}</span></div>`)}</div>
-      <div className="dim small" style=${{ marginTop: 6, lineHeight: 1.45 }}>MLB and USA Baseball Pitch Smart limits for ages 9–10. They also say one game a day, never three days in a row, and ${W.YEAR_INNINGS} innings a year at most. Counts come from your box scores. Tap a kid to use the ages 7–8 limit instead. Your league or tournament may have its own rules, so check those too.</div>
+      <div className="armstop">${W.RULES.std.rest.map(([n, d]) => [String(isFinite(n) ? n : W.RULES.std.max), d === 0 ? "can pitch tomorrow" : days(d) + " off" + (isFinite(n) ? "" : ", day's limit")]).map(([n, t]) => html`<div key=${n}><b>${n}</b><span>${t}</span></div>`)}</div>
+      <div className="dim small" style=${{ marginTop: 6, lineHeight: 1.45 }}>${W.KIND === "uil" ? html`UIL limits for grades 9–12. A pitcher who reaches the limit mid at-bat may finish that hitter. In tournaments and playoff series, UIL adds his games together; this tab counts each day on its own, so add those up yourself. Counts come from your box scores. Tap a player to use the Pitch Smart limit for ages 15–16 instead.` : html`MLB and USA Baseball Pitch Smart limits for ages 9–10. They also say one game a day, never three days in a row, and ${W.YEAR_INNINGS} innings a year at most. Counts come from your box scores. Tap a kid to use the ages 7–8 limit instead. Your league or tournament may have its own rules, so check those too.`}</div>
       ${H.over.length || H.short.length ? html`<details className="ins-how"><summary>Looking back: ${H.over.length} over the limit, ${H.short.length} on short rest</summary>
         ${H.over.map((x, i) => html`<div key=${"o" + i} className="small armhist"><b>${nm(x.id)}</b> ${md(x.d)}: ${x.n} pitches (limit ${x.max})</div>`)}
         ${H.short.map((x, i) => html`<div key=${"s" + i} className="small armhist"><b>${nm(x.id)}</b> ${md(x.d)}: threw ${x.n} after ${x.prevN} on ${md(x.prev)}, needed ${days(x.need)} off</div>`)}
@@ -86,7 +87,7 @@
   }
 
   /* Pitchers come from each game's P spots (the Plan tab) and changes here go straight back to them. */
-  function PitchingPlan({ team, games, ordered, arms, setArms, setTab, setSheet, setGame, setActive, canEdit, results, totals, ids, nm }) {
+  function PitchingPlan({ team, games, stats, ordered, arms, setArms, setTab, setSheet, setGame, setActive, canEdit, results, totals, ids, nm }) {
     const today = C.todayISO(), mode = arms.plan.mode;
     const at = Object.fromEntries((ordered || games).map((g, i) => [g.id, i]));
     const key = (g) => g.date + (g.time || "~") + String(at[g.id]).padStart(4, "0");
@@ -96,7 +97,8 @@
     const slots = Object.fromEntries(upcoming.map((g) => [g.id, C.stintsOf(team, g).map((s) => ({ ...s, lock: W.isLocked(arms, g.id, s.pid) }))]));
     const [pick, setPick] = useState(null);
     const cur = sets.find((L) => L.some((g) => g.id === pick)) || sets[0];
-    const rt = useMemo(() => W.rates(results, ids), [results, ids]);
+    const rt = useMemo(() => W.rates(results, ids, ((stats && stats.seasons) || []).filter((s) => !(s.games || []).length)
+      .flatMap((s) => Object.entries(s.pitch || {}).map(([id, x]) => ({ id, ip: x.IP, r: Number(x.R) || 0, pitches: Number(x["#P"]) || 0 })))), [results, ids, stats]);
     const setName = (L) => { const a = L[0].date, z = L[L.length - 1].date; return a === z ? dmd(a) : `${dmd(a)} – ${dmd(z)}`; };
     if (!cur) return html`<div className="panel" style=${{ textAlign: "center", padding: 18 }}>
       <b style=${{ fontSize: 16 }}>No upcoming games on the schedule</b>

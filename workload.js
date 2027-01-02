@@ -1,14 +1,27 @@
 /* Dugout Manager — pitching workload, rest and the pitching plan. Pure functions, no screens.
    Limits are MLB / USA Baseball "Pitch Smart": ages 9-10, and the ages 7-8 numbers as the tighter option.
+   Teams with pitchRules "uil" get the Texas high school chart instead.
    https://www.mlb.com/pitch-smart/pitching-guidelines */
 (function (root) {
   "use strict";
   // rest: [most pitches in the day, days off needed]
-  const RULES = {
-    std: { max: 75, rest: [[20, 0], [35, 1], [50, 2], [65, 3], [Infinity, 4]] },
-    tight: { max: 50, rest: [[20, 0], [35, 1], [50, 2], [Infinity, 3]] },
+  const SETS = {
+    youth: {
+      std: { max: 75, rest: [[20, 0], [35, 1], [50, 2], [65, 3], [Infinity, 4]] },
+      tight: { max: 50, rest: [[20, 0], [35, 1], [50, 2], [Infinity, 3]] },
+      year: 80, thirdDayOff: true, maxStint: 3, longStint: 3, tiring: 65, rpi: 2, ppi: 22,
+    },
+    // Texas high school: https://www.uiltexas.org/baseball/manual/baseball-pitch-count-implementation
+    // tight = Pitch Smart ages 15-16
+    uil: {
+      std: { max: 110, rest: [[30, 0], [45, 1], [65, 2], [85, 3], [Infinity, 4]] },
+      tight: { max: 95, rest: [[30, 0], [45, 1], [60, 2], [75, 3], [Infinity, 4]] },
+      year: 100, thirdDayOff: false, maxStint: 7, longStint: null, tiring: 90, rpi: 0.75, ppi: 17,
+    },
   };
-  const YEAR_INNINGS = 80;
+  const KIND = ((typeof globalThis !== "undefined" && globalThis.DM_TEAM) || {}).pitchRules === "uil" ? "uil" : "youth";
+  const RULES = SETS[KIND];
+  const YEAR_INNINGS = RULES.year;
   const isGuest = (id) => String(id).startsWith("guest:");
   const add = (iso, n) => { const [y, m, d] = iso.split("-").map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); };
   const outs = (ip) => { const [a, b] = String(ip || "0").split("."); return (Number(a) || 0) * 3 + (Number(b) || 0); };
@@ -73,7 +86,7 @@
     past.forEach((d) => { const f = add(d, restFor(days[d].n, rule) + 1); if (f > free) { free = f; why = { d, n: days[d].n }; } });
     const thrown = (d) => !!(days[d] && (days[d].n > 0 || days[d].unknown));
     let third = false;
-    if (thrown(add(date, -1)) && thrown(add(date, -2)) && free <= date) { free = add(date, 1); third = true; }
+    if (thrown(add(date, -1)) && thrown(add(date, -2)) && free <= date) { third = true; if (RULES.thirdDayOff) free = add(date, 1); }
     const today = days[date] ? days[date].n : 0, last = past[past.length - 1] || null;
     const since = (n) => Object.keys(days).filter((d) => d > add(date, -n) && d <= date);
     return {
@@ -104,14 +117,15 @@
 
   /* expected runs and pitches per inning. Few innings say little, so each kid starts at the staff
      average (6 innings' worth for runs, 4 for pitches) and his own numbers take over from there. */
-  function rates(results, ids) {
+  function rates(results, ids, seasonLines) {
     const by = {}; let R = 0, O = 0, P = 0, PO = 0;
-    results.forEach((g) => (g.pitchers || []).forEach((p) => {
+    // seasonLines: season totals from a stats export, for seasons with no box scores loaded
+    [...results, { pitchers: seasonLines || [] }].forEach((g) => (g.pitchers || []).forEach((p) => {
       if (isGuest(p.id) || p.r == null) return;
       const o = outs(p.ip), x = (by[p.id] = by[p.id] || { r: 0, o: 0, p: 0 });
       x.r += p.r; x.o += o; x.p += p.pitches || 0; R += p.r; O += o; P += p.pitches || 0; PO += p.pitches ? o : 0;
     }));
-    const tr = O ? R / (O / 3) : 2, tp = PO ? P / (PO / 3) : 22, out = {};
+    const tr = O ? R / (O / 3) : RULES.rpi, tp = PO ? P / (PO / 3) : RULES.ppi, out = {};
     ids.forEach((id) => {
       const x = by[id] || { r: 0, o: 0, p: 0 }, i = x.o / 3;
       out[id] = { rpi: (x.r + tr * 6) / (i + 6), ppi: Math.max(12, (x.p + tp * 4) / (i + 4)), inn: i };
@@ -145,7 +159,7 @@
     return issues;
   }
 
-  /* Fill a set of games. Each kid pitches in one game, 1-3 innings, inside his limit and rest.
+  /* Fill a set of games. Each kid pitches in one game (youth: 1-3 innings), inside his limit and rest.
      mode "even" spreads the good arms out; "last" saves them for the final day. */
   function suggest(games, ids, ctx, mode) {
     const lastDay = games.reduce((m, g) => (g.date > m ? g.date : m), "");
@@ -156,13 +170,13 @@
     const opts = free.map((id) => {
       const rule = ruleFor(ctx.arms, id), o = [null];
       games.forEach((g, gi) => { if (!need[gi] || (g.out && g.out[id])) return; if (status(id, g.date, ctx.totals, ctx.arms).state !== "ready") return;
-        for (let inn = 1; inn <= 3; inn++) if (estimate(ctx.rates[id], inn) <= rule.max) o.push([gi, inn]); });
+        for (let inn = 1; inn <= RULES.maxStint; inn++) if (estimate(ctx.rates[id], inn) <= rule.max) o.push([gi, inn]); });
       return o;
     });
     const base = locked.map((L) => L.reduce((s, x) => s + (ctx.rates[x.pid] ? ctx.rates[x.pid].rpi * x.inn : 0), 0));
     const cost = (pick) => {
       const runs = base.slice(), inn = games.map(() => 0); let c = 0;
-      pick.forEach((p, i) => { if (!p) return; runs[p[0]] += ctx.rates[free[i]].rpi * p[1]; inn[p[0]] += p[1]; c += 0.6 + (p[1] === 3 ? 25 : 0) + (estimate(ctx.rates[free[i]], p[1]) > 65 ? 15 : 0); });
+      pick.forEach((p, i) => { if (!p) return; runs[p[0]] += ctx.rates[free[i]].rpi * p[1]; inn[p[0]] += p[1]; c += 0.6 + (p[1] === RULES.longStint ? 25 : 0) + (estimate(ctx.rates[free[i]], p[1]) > RULES.tiring ? 15 : 0); });
       games.forEach((g, i) => { const gap = need[i] - inn[i]; c += gap > 0 ? gap * 400 : -gap * 60; const w = mode === "last" && g.date === lastDay ? 2.2 : 1; c += w * runs[i] * runs[i]; });
       return c;
     };
@@ -188,7 +202,7 @@
     });
   }
 
-  const api = { RULES, YEAR_INNINGS, add, ruleFor, restFor, normalizeArms, isLocked, setLock, lineOf, arrange, dayTotals, withPlanned, gameSets, status, history, rates, estimate, stopAt, checkPlan, suggest };
+  const api = { KIND, RULES, YEAR_INNINGS, add, ruleFor, restFor, normalizeArms, isLocked, setLock, lineOf, arrange, dayTotals, withPlanned, gameSets, status, history, rates, estimate, stopAt, checkPlan, suggest };
   root.CRU_ARMS = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

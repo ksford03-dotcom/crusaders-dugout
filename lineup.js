@@ -165,7 +165,7 @@
   /* Running constants, tuned so an average 10U lineup reproduces the
      Fall 2026 season: ~7.9 runs, ~23 PA, ~7.8 steals, ~0.9 caught/picked off
      per 4-inning game. */
-  const RUN = { go2: 1.0, ok2: 0.90, go3: 0.50, ok3: 0.87, wp: 0.26, over: 0.15 };
+  const RUN = { go2: 1.0, ok2: 0.90, go3: 0.50, ok3: 0.87, wp: 0.26, over: 0.15, ...(((typeof globalThis !== "undefined" && globalThis.DM_TEAM) || {}).run || {}) };   // a team can bring its own
 
   /* a uniform number fixed by (seed, game, hitter, his Nth trip): each kid gets
      the same at-bats whatever the order, so two orders are compared on equal luck */
