@@ -657,7 +657,7 @@
           <span className="bench-l">Bench</span>
           ${benched.length === 0 ? html`<span className="dim">nobody</span>` : null}
           ${benched.map((p) => html`<div key=${p.id} className=${"bchip" + (C.isDH(g, p.id, inn) ? " dh" : "") + (drag && drag.over === "player:" + p.id ? " over" : "")} data-drop=${"player:" + p.id}
-              ...${bind("player:" + p.id, p.name, () => setPick({ pid: p.id }))}>${short(p.name)}<small>${C.isDH(g, p.id, inn) ? "DH" : C.benchIn(g, p.id) + " sat"}</small></div>`)}
+              ...${bind("player:" + p.id, p.name, () => setPick({ pid: p.id }))}>${short(p.name)}${C.isDH(g, p.id, inn) ? html`<small>DH</small>` : TEAM.noSits ? null : html`<small>${C.benchIn(g, p.id) + " sat"}</small>`}</div>`)}
         </div>`
       : html`<div className=${"lineup" + (C.LINEUP ? " long" : "")}>
           ${C.orderedRoster(team, g).filter((p) => !C.isOut(g, p.id)).map((p, i) => {
@@ -736,14 +736,14 @@
         ${N > 1 ? html`<${Chip} small onClick=${() => setGame(g.id, (gm) => C.dropInning(gm))}>− Inning<//>` : null}
         <span className="dim small grow right">rows in batting order</span>
       </div>
-      <div className="grid" style=${{ gridTemplateColumns: `minmax(0,1.6fr) repeat(${N}, minmax(0,1fr)) 30px` }}>
+      <div className="grid" style=${{ gridTemplateColumns: `minmax(0,1.6fr) repeat(${N}, minmax(0,1fr))${TEAM.noSits ? "" : " 30px"}` }}>
         <div className="gh">Player</div>
         ${[...Array(N).keys()].map((i) => html`<div key=${i} className=${"gh" + (audits[i].ok ? " okh" : " warnh")}>${i + 1}</div>`)}
-        <div className="gh">Sit</div>
+        ${TEAM.noSits ? null : html`<div className="gh">Sit</div>`}
         <div className="gh rep">Repeat →</div>
         ${[...Array(N).keys()].map((i) => html`<button key=${"r" + i} className="repb" title=${i + 1 < N ? `Copy inning ${i + 1} into ${i + 2}` : `Add inning ${i + 2} as a copy`}
           onClick=${() => setGame(g.id, (gm) => (i + 1 < N ? C.copyInning(gm, i, i + 1) : C.addInningCopy(gm)))}>${i + 1 < N ? "→" : "+→"}</button>`)}
-        <div></div>
+        ${TEAM.noSits ? null : html`<div></div>`}
         ${rows.map((p) => {
           const isOut = C.isOut(g, p.id);
           return html`<${React.Fragment} key=${p.id}>
@@ -753,7 +753,7 @@
               const bad = pos && pos !== BENCH && pos !== "DH" && !C.canPlay(team, p.id, pos);
               return html`<button key=${i} className=${"gc " + (pos === "DH" ? "dh" : C.posKind(pos)) + (pos ? "" : " empty") + (bad ? " bad" : "")} disabled=${isOut} onClick=${() => setCell({ pid: p.id, inn: i })}>${isOut ? "" : pos === BENCH && N >= 6 ? "–" : pos || "+"}</button>`;
             })}
-            <div className=${"gs" + (C.benchIn(g, p.id) === 0 && !isOut ? " zero" : "")}>${isOut ? "" : C.benchIn(g, p.id)}</div>
+            ${TEAM.noSits ? null : html`<div className=${"gs" + (C.benchIn(g, p.id) === 0 && !isOut ? " zero" : "")}>${isOut ? "" : C.benchIn(g, p.id)}</div>`}
           <//>`;
         })}
       </div>
@@ -1735,10 +1735,10 @@
       <${PlayerStats} ...${ctx} season=${season} />
       ${TEAM.relentless ? html`<${window.CRU_REL.StatsTable} ...${ctx} season=${season} kind=${kind} />` : null}
       <div className="dim small" style=${{ textAlign: "center", margin: "16px 0 4px", opacity: .6 }}>App version ${window.CRU_VERSION || "?"}</div>
-      <div className="sec-t">Sit totals <span className="dim small">(${season === "all" ? "all" : season} final games in the app)</span></div>
+      ${TEAM.noSits ? null : html`<div className="sec-t">Sit totals <span className="dim small">(${season === "all" ? "all" : season} final games in the app)</span></div>
       <div className="slist">
         ${sorted.map((p) => html`<div key=${p.id} className="trow"><span className="nm">${p.name}</span>${missed(p.id) ? html`<span className="dim small">${missed(p.id)} missed</span>` : null}<b>${sits(p.id)}</b><span className="dim small">sat</span></div>`)}
-      </div>
+      </div>`}
     </div>`;
   }
 

@@ -230,13 +230,13 @@
   }
 
   function SeasonAwards({ games, H, P, adv, nameOf, gone, scope, say }) {
-    const [mode, setMode] = useState("each");
+    const [mode, setMode] = useState(window.DM_TEAM.leadersOnly ? "top" : "each");
     const S = useMemo(() => X.seasonAwards(games.filter((g) => g.box), H, P, adv, rpiOf(games), (id) => !gone(id)), [games, H, P]); // eslint-disable-line
     const names = (L) => L.map((x) => nameOf(x.id)).join(" and ");
     const text = mode === "each" ? `${scope} awards\n${S.each.filter((e) => e.award).map((e) => `${nameOf(e.id)}: ${e.award.title} (${e.award.line})`).join("\n")}`
       : `${scope} leaders\n${S.leaders.map((l) => `${l.title}: ${names(l.winners)} (${l.winners[0].line})`).join("\n")}`;
     return html`<div>
-      <div className="ins-seg"><button className=${mode === "each" ? "on" : ""} onClick=${() => setMode("each")}>One for every kid</button><button className=${mode === "top" ? "on" : ""} onClick=${() => setMode("top")}>Team leaders</button></div>
+      ${window.DM_TEAM.leadersOnly ? null : html`<div className="ins-seg"><button className=${mode === "each" ? "on" : ""} onClick=${() => setMode("each")}>One for every kid</button><button className=${mode === "top" ? "on" : ""} onClick=${() => setMode("top")}>Team leaders</button></div>`}
       ${mode === "each" ? S.each.map((e) => html`<div key=${e.id} className="award"><small>${e.award ? e.award.title : "Not enough games yet"}</small><b>${nameOf(e.id)}</b><span>${e.award ? e.award.line : ""}${e.award && e.award.rank > 1 ? ` · ${A.ord(e.award.rank)} on the team` : ""}</span></div>`)
         : S.leaders.map((l) => html`<div key=${l.key} className="award"><small>${l.title}</small><b>${names(l.winners)}</b><span>${l.winners[0].line}${l.next ? ` · next: ${nameOf(l.next.id)}` : ""}</span></div>`)}
       <button className="chip sm" style=${{ marginTop: 10 }} onClick=${() => copy(text, say)}>Copy the list</button>
