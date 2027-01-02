@@ -24,19 +24,23 @@
   const sb = window.supabase && CFG.url && CFG.key
     ? window.supabase.createClient(CFG.url, CFG.key, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false } })
     : null;
-  const CACHE = KEY(TEAM.id, "cache:v1");
+  const CACHE = KEY(TEAM.id, "cache:v1"), WAIT = KEY(TEAM.id, "chart-waiting");
 
   function splitDocs(rows) {
-    let team = null, ratings = null, stats = null, arms = null; const games = [];
+    let team = null, ratings = null, stats = null, arms = null; const games = [], rel = {};
     rows.forEach((r) => {
       if (r.path === "meta/ratings") ratings = (r.data && r.data.players) || {};
       else if (r.path === "meta/stats") stats = r.data || { seasons: [] };
       else if (r.path === "meta/arms") arms = r.data;
       else if (r.path === "meta/team") team = C.normalizeTeam(r.data);
       else if (r.path.startsWith("games/")) { const g = C.normalizeGame(r.data); if (g) games.push(g); }
+      else if (r.path.startsWith("rel/")) rel[r.path] = r.data || {};
     });
-    return { team, games, ratings, stats, arms: W.normalizeArms(arms) };
+    return { team, games, ratings, stats, rel, arms: W.normalizeArms(arms) };
   }
+
+  // chart documents merge player by player
+  const mergeRel = (a, b) => ({ ...(a || {}), ...(b || {}), players: { ...((a || {}).players || {}), ...((b || {}).players || {}) } });
 
   function useSync(auth) {
     const cached = (() => { try { return JSON.parse(localStorage.getItem(CACHE) || "null"); } catch (e) { return null; } })();
@@ -53,6 +57,9 @@
     const [arms, setArmsRaw] = useState(W.normalizeArms(cached && cached.arms));   // pitching limits + locked picks
     const armsRef = useRef(null);
     armsRef.current = arms;
+    const [rel, setRelRaw] = useState((cached && cached.rel) || {});   // the Relentless Chart, one document per game
+    const relRef = useRef({});
+    relRef.current = rel;
     const [lastSync, setLastSync] = useState(null);
     const pending = useRef({});
     const timers = useRef({});
@@ -63,16 +70,18 @@
     // keep a copy on the phone so the lineup opens with no signal
     useEffect(() => {
       if ((!team && !games) || window.DM_SIGNED_OUT) return;
-      try { localStorage.setItem(CACHE, JSON.stringify({ team, games, stats, arms })); } catch (e) {}   // ratings retired: never cached
-    }, [team, games, ratings, stats, arms]);
+      try { localStorage.setItem(CACHE, JSON.stringify({ team, games, stats, arms, ...(TEAM.relentless ? { rel } : {}) })); } catch (e) {}   // ratings retired: never cached
+    }, [team, games, ratings, stats, arms, rel]);
 
     const loadAll = useCallback(async () => {
       if (!sb) return;
       const { data, error } = await sb.from("team_docs").select("team_id,path,data").eq("team_id", TEAM.id);
       if (error) { console.warn("load", error); setPhase((p) => (p === "loading" ? "slow" : p)); return; }
-      const { team: t, games: gs, ratings: rt, stats: stt, arms: ar } = splitDocs((data || []).filter((r) => r.team_id === TEAM.id));
+      const { team: t, games: gs, ratings: rt, stats: stt, arms: ar, rel: rl } = splitDocs((data || []).filter((r) => r.team_id === TEAM.id));
       if (!pending.current["meta/stats"]) setStatsRaw(stt || { seasons: [] });
       if (!pending.current["meta/arms"]) setArmsRaw(ar);
+      Object.keys(pending.current).filter((p) => p.startsWith("rel/")).forEach((p) => { if (pending.current[p] === "__delete__") delete rl[p]; else rl[p] = mergeRel(rl[p], pending.current[p]); });
+      setRelRaw(rl);
       setTeamRaw(pending.current["meta/team"] || t);
       if (!pending.current["meta/ratings"]) setRatingsRaw(rt || {});
       const merged = gs.map((g) => pending.current["games/" + g.id] || g);
@@ -94,6 +103,12 @@
           const row = msg.eventType === "DELETE" ? msg.old : msg.new;
           if (!row || row.team_id !== TEAM.id) return;   // deletes ignore the filter, so check here too
           const path = (msg.new && msg.new.path) || (msg.old && msg.old.path);
+          if (path && path.startsWith("rel/")) {   // two coaches can chart the same game: keep what's waiting here on top of what came in
+            setLastSync(Date.now());
+            const mine = pending.current[path];
+            setRelRaw((r) => { const n = { ...r }; if (msg.eventType === "DELETE") delete n[path]; else n[path] = mine && mine !== "__delete__" ? mergeRel(msg.new.data, mine) : msg.new.data; return n; });
+            return;
+          }
           if (!path || pending.current[path]) return;
           setLastSync(Date.now());
           if (msg.eventType === "DELETE") {
@@ -117,15 +132,29 @@
       return () => { alive = false; clearTimeout(slow); sb.removeChannel(ch); document.removeEventListener("visibilitychange", wake); window.removeEventListener("online", loadAll); };
     }, [loadAll, TEAM.private ? auth.email : null]);
 
+    // chart taps not yet saved are kept on the phone too, so closing the app with no signal doesn't lose them
+    const holdTaps = () => {
+      if (!TEAM.relentless || window.DM_SIGNED_OUT) return;
+      const wait = Object.fromEntries(Object.entries(pending.current).filter(([p]) => p.startsWith("rel/")));
+      try { if (Object.keys(wait).length) localStorage.setItem(WAIT, JSON.stringify(wait)); else localStorage.removeItem(WAIT); } catch (e) {}
+    };
     const flush = useCallback((path) => {
       if (!sb) return;
       const data = pending.current[path];
       const prev = inflight.current[path] || Promise.resolve();
       inflight.current[path] = prev.then(async () => {
+        let whole = data;
+        if (path.startsWith("rel/") && data && data !== "__delete__") {   // save only my players, on top of the latest copy
+          const now = await sb.from("team_docs").select("team_id,path,data").eq("team_id", TEAM.id).eq("path", path);
+          if (now.error) { setWriteBlocked("offline"); return false; }   // stays waiting; the next tap or reconnect retries
+          whole = mergeRel(((now.data || []).find((r) => r.path === path) || {}).data, data);
+        }
         const res = data === "__delete__"
           ? await sb.from("team_docs").delete().eq("team_id", TEAM.id).eq("path", path)
-          : await sb.from("team_docs").upsert({ team_id: TEAM.id, path, data, updated_at: new Date().toISOString(), updated_by: auth.emailRef.current || null }, { onConflict: "team_id,path" });
-        if (pending.current[path] === data) delete pending.current[path];
+          : await sb.from("team_docs").upsert({ team_id: TEAM.id, path, data: whole, updated_at: new Date().toISOString(), updated_by: auth.emailRef.current || null }, { onConflict: "team_id,path" });
+        const keep = res.error && path.startsWith("rel/") && !/row-level|permission|42501|JWT|401|403/i.test(String(res.error.message || "") + " " + String(res.error.code || ""));   // no signal: hold chart taps and try again
+        if (pending.current[path] === data && !keep) delete pending.current[path];
+        holdTaps();
         if (res.error) {
           console.warn("write failed", path, res.error);
           const m = String(res.error.message || "") + " " + String(res.error.code || "");
@@ -150,6 +179,7 @@
 
     const queue = useCallback((path, data) => {
       pending.current[path] = data;
+      if (path.startsWith("rel/")) holdTaps();
       clearTimeout(timers.current[path]);
       timers.current[path] = setTimeout(() => flush(path), 350);
     }, [flush]);
@@ -199,13 +229,38 @@
       setStatsRaw(next); queue("meta/stats", next);
     }, [queue]);
 
+    // chart: change one player's row in one game (or the game's own settings when pid is null)
+    const setRel = useCallback((gid, pid, fn) => {
+      const path = "rel/g-" + gid, doc = relRef.current[path] || { players: {} };
+      const patch = pid ? { players: { [pid]: fn(doc) } } : fn;
+      const next = mergeRel(doc, patch);
+      relRef.current = { ...relRef.current, [path]: next };
+      setRelRaw(relRef.current);
+      const wait = pending.current[path];
+      queue(path, mergeRel(wait && wait !== "__delete__" ? wait : {}, patch));
+    }, [queue]);
+    const dropRel = useCallback((gid) => {
+      const path = "rel/g-" + gid; if (!relRef.current[path]) return;
+      const n = { ...relRef.current }; delete n[path]; relRef.current = n; setRelRaw(n); queue(path, "__delete__");
+    }, [queue]);
+    // taps made with no signal go up when it comes back, or the next time the app opens
+    useEffect(() => {
+      if (!TEAM.relentless || !auth.email) return;
+      try { const held = JSON.parse(localStorage.getItem(WAIT) || "{}"); Object.keys(held).forEach((p) => { if (!pending.current[p]) pending.current[p] = held[p]; }); } catch (e) {}
+      const again = () => { if (document.visibilityState !== "hidden") Object.keys(pending.current).filter((p) => p.startsWith("rel/")).forEach((p) => flush(p)); };
+      again();
+      const every = setInterval(again, 20000);
+      window.addEventListener("online", again); document.addEventListener("visibilitychange", again);
+      return () => { clearInterval(every); window.removeEventListener("online", again); document.removeEventListener("visibilitychange", again); };
+    }, [flush, auth.email]);
+
     const setArms = useCallback((fn) => {
       const next = W.normalizeArms(fn(armsRef.current));
       armsRef.current = next;
       setArmsRaw(next); queue("meta/arms", next);
     }, [queue]);
 
-    return { arms, setArms, flushAll, phase, writeBlocked, team, games, ratings, stats, lastSync, setTeam, setGame, addGameDoc, deleteGameDoc, setRatings, setStats, reload: loadAll };
+    return { rel, setRel, dropRel, arms, setArms, flushAll, phase, writeBlocked, team, games, ratings, stats, lastSync, setTeam, setGame, addGameDoc, deleteGameDoc, setRatings, setStats, reload: loadAll };
   }
 
   /* ============================================================ */
@@ -250,7 +305,7 @@
     };
     const signOut = async () => {
       await sb.auth.signOut();
-      if (TEAM.private) { try { localStorage.removeItem(CACHE); } catch (x) {} window.DM_SIGNED_OUT = true; location.reload(); }   // leave nothing on the phone
+      if (TEAM.private) { try { localStorage.removeItem(CACHE); localStorage.removeItem(WAIT); } catch (x) {} window.DM_SIGNED_OUT = true; location.reload(); }   // leave nothing on the phone
     };
     return { denied, email, isEditor, teams, ready, emailRef, signIn, changePassword, signOut };
   }
@@ -396,6 +451,7 @@
     const setRatings = guard((fn) => S.setRatings(fn));
     const setStats = guard((fn) => S.setStats(fn));
     const setArms = guard((fn) => S.setArms(fn));
+    const setRel = guard((gid, pid, fn) => S.setRel(gid, pid, fn));
 
     const addGame = guard((o) => {
       const src = o.copyFrom ? games.find((x) => x.id === o.copyFrom) : null;
@@ -417,7 +473,7 @@
     });
     const removeGame = guard((id) => {
       if (games.length <= 1) return say("Keep at least one game");
-      S.deleteGameDoc(id);
+      S.deleteGameDoc(id); S.dropRel(id);
       S.setTeam((t) => {
         const order = t.order.filter((x) => x !== id);
         const rest = ordered.filter((x) => x.id !== id);
@@ -434,7 +490,7 @@
     // a pitcher put in by hand stays put when the Arms tab suggests again
     const lockArm = (gid, pid, pos) => { if (pos === "P" && canEdit) S.setArms((a) => W.setLock(a, gid, pid, true)); };
 
-    const ctx = { arms: S.arms, setArms, lockArm, setTab, tab, saveNotes: N.saveNotes, S, A, team, games, ordered, g, canEdit, setGame, setTeam, setActive, addGame, removeGame, moveGame, say, setSheet, view, setView, ratings: {}, setRatings, stats: S.stats || { seasons: [] }, setStats, notes: N.notes, setNote: N.setNote, notesOn: N.notesOn };
+    const ctx = { setRel, arms: S.arms, setArms, lockArm, setTab, tab, saveNotes: N.saveNotes, S, A, team, games, ordered, g, canEdit, setGame, setTeam, setActive, addGame, removeGame, moveGame, say, setSheet, view, setView, ratings: {}, setRatings, stats: S.stats || { seasons: [] }, setStats, notes: N.notes, setNote: N.setNote, notesOn: N.notesOn };
 
     /* ---- screens that replace the app ---- */
     let body;
@@ -445,13 +501,14 @@
     else if (S.phase === "loading") body = html`<${Notice} title="Loading the lineup…">Pulling the shared lineup.<//>`;
     else if (S.phase === "slow" && !team) body = html`<${Notice} title="Still loading">The shared lineup hasn't answered yet. Check your signal and give it a moment.<//>`;
     else if (!team) body = html`<${Notice} title="No roster yet">${!canEdit ? html`<div>An editor needs to set up the roster first.</div><div style=${{ marginTop: 12 }}><${Chip} kind="blue" onClick=${() => setSheet("setup")}>Sign in<//></div>` : html`<${Chip} kind="blue" onClick=${guard(() => { const t = C.makeTeam(); const gm = C.makeGame({ battingOrder: t.roster.map((p) => p.id) }); t.order = [gm.id]; t.activeId = gm.id; S.setTeam(t); S.addGameDoc(gm); })}>Create the ${TEAM.label} roster<//>`}<//>`;
-    else if (!g && !["sched", "insights", "season", "stats", "arms"].includes(tab)) body = html`<${Notice} title="No games scheduled">${html`<${Chip} kind="blue" onClick=${() => addGame({})}>Add the first game<//>`}<//>`;
+    else if (!g && !["sched", "insights", "season", "stats", "arms", "rel"].includes(tab)) body = html`<${Notice} title="No games scheduled">${html`<${Chip} kind="blue" onClick=${() => addGame({})}>Add the first game<//>`}<//>`;
     else {
       body = tab === "game" ? html`<${Dugout} ...${ctx} />`
         : tab === "plan" ? html`<${Plan} ...${ctx} />`
         : tab === "bat" ? html`<${Batting} ...${ctx} />`
         : tab === "depth" ? html`<${Depth} ...${ctx} />`
         : tab === "sched" ? html`<${Schedule} ...${ctx} />`
+        : tab === "rel" && TEAM.relentless ? html`<${window.CRU_REL.ChartTab} ...${ctx} />`
         : tab === "arms" ? html`<${window.CRU_EXTRAS.ArmsTab} ...${ctx} />`
         : tab === "insights" ? (window.CRU_INSIGHTS ? html`<${window.CRU_INSIGHTS.InsightsTab} ctx=${ctx} Splits=${Insights} Sheet=${Sheet} />` : html`<${Notice} title="Insights didn't load">Reopen the app.<//>`)
         : html`<${Season} ...${ctx} />`;
@@ -460,7 +517,7 @@
     return html`
       <div className="app">
         <${Header} ...${ctx} g=${locked ? null : g} locked=${locked} note=${note} />
-        <main className=${"main" + (tab === "season" || tab === "insights" || tab === "arms" ? " scroll" : "")}>${body}</main>
+        <main className=${"main" + (tab === "season" || tab === "insights" || tab === "arms" || tab === "rel" ? " scroll" : "")}>${body}</main>
         ${locked ? null : html`<${TabBar} tab=${tab} setTab=${setTab} />`}
         ${sheet === "teams" && html`<${TeamsSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "setup" && html`<${SetupSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
@@ -468,6 +525,7 @@
         ${sheet && sheet.avail && html`<${AvailabilitySheet} ...${ctx} gm=${games.find((x) => x.id === sheet.avail)} onClose=${() => setSheet(null)} />`}
         ${sheet && sheet.editGame && html`<${GameEditSheet} ...${ctx} gm=${games.find((x) => x.id === sheet.editGame)} onClose=${() => setSheet(null)} />`}
         ${sheet === "addGames" && html`<${AddGamesSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
+        ${sheet && (sheet.relPlayer || sheet.relGame) && team && html`<${window.CRU_REL.Sheets} key=${sheet.relPlayer || sheet.relGame} ...${ctx} sheet=${sheet} Sheet=${Sheet} onClose=${() => setSheet(null)} />`}
         ${sheet === "dh" && g && html`<${DHSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "kinds" && html`<${KindsSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
         ${sheet === "gcImport" && html`<${GcImportSheet} ...${ctx} onClose=${() => setSheet(null)} />`}
@@ -523,8 +581,8 @@
   }
 
   function TabBar({ tab, setTab }) {
-    const tabs = [["game", "Dugout"], ["plan", "Plan"], ["bat", "Batting"], ["depth", "Depth"], ["arms", "Arms"], ["sched", "Schedule"], ["season", "Stats"], ["insights", "Insights"]];
-    return html`<nav className="tabs">${tabs.map(([k, l]) => html`<button key=${k} className=${"tab" + (tab === k ? " on" : "")} onClick=${() => setTab(k)}>${l}</button>`)}</nav>`;
+    const tabs = [["game", "Dugout"], ["plan", "Plan"], ["bat", "Batting"], ["depth", "Depth"], ["arms", "Arms"], ...(TEAM.relentless ? [["rel", "Chart"]] : []), ["sched", "Schedule"], ["season", "Stats"], ["insights", "Insights"]];
+    return html`<nav className=${"tabs" + (tabs.length > 8 ? " nine" : "")}>${tabs.map(([k, l]) => html`<button key=${k} className=${"tab" + (tab === k ? " on" : "")} onClick=${() => setTab(k)}>${l}</button>`)}</nav>`;
   }
 
   /* ============================================================ */
@@ -1322,7 +1380,7 @@
         ["d2", "d3", "hr", "sb", "hbp", "sub"].forEach((k) => { if (b[k]) o[k] = b[k]; });
         return o;
       });
-      const res = { us: d.us, them: d.them, home: d.home, pitchers, starter: pitchers[0] ? pitchers[0].id : null, box: { batting, linescore: d.linescore, weHome: d.weHome } };
+      const res = { us: d.us, them: d.them, home: d.home, pitchers, starter: pitchers[0] ? pitchers[0].id : null, box: { batting, linescore: d.linescore, weHome: d.weHome, ...(TEAM.relentless ? { errors: C.errorIds(C.everyone(team, stats), show, d) } : {}) } };
       if (d.target.startsWith("app:")) {
         const id = d.target.slice(4);
         setGame(id, (x) => ({ ...x, ...res, status: "final", kind: d.kind, runLimit: LIMIT == null ? x.runLimit : d.kind === "tournament" ? null : (x.runLimit === null ? LIMIT : x.runLimit), opponent: x.opponent || d.opponent }));

@@ -1033,6 +1033,7 @@
     }
     ["left", "right"].forEach((side) => {
       const ex = parseExtras(pe[side]);
+      sides[side].errors = (ex.E || []).filter((x) => x.name).map((x) => ({ name: x.name, n: +x.v || 1 }));
       sides[side].pitchers.forEach((p) => {
         const k = findExtra(ex["P-S"], p.name);
         if (k) { const m = String(k.v).match(/(\d+)-(\d+)/); if (m) { p.pitches = +m[1]; p.strikes = +m[2]; } }
@@ -1105,9 +1106,15 @@
       date: box.date, home: weHome, opponent: weHome ? box.away : box.home,
       us: weHome ? box.homeScore : box.awayScore, them: weHome ? box.awayScore : box.homeScore,
       pitchers: box.sides[side].pitchers,
+      errors: box.sides[side].errors || [],
       batting: battingLines(box.sides[side]),
       linescore: box.linescore, weHome,
     };
+  }
+  // who made the errors, as roster ids. The notes carry no numbers, so look for the name in the same box score first.
+  function errorIds(roster, show, u) {
+    const seen = [...(u.batting || []), ...(u.pitchers || [])];
+    return (u.errors || []).map((e) => { const b = seen.find((x) => x.num && sameName(x.name, e.name)); return { id: b ? matchPitcher(roster, show, b) : matchPitcher(roster, show, { name: e.name }), n: e.n }; }).filter((e) => !String(e.id).startsWith("guest:"));
   }
   // "Ryder Pier" / "R Pier" → "RP"
   function initials(name) {
@@ -1164,7 +1171,7 @@
   };
 
   const api = {
-    DH_ON: !!TEAM.dh, ownDH, dhEnds, isDH, spotOf, dropDH, setDH, lineupCheck, matchOrder, counted, KINDS, OWN_KINDS, kindLabel, kindFromTitle, INNINGS, PER, LINEUP, firstName, BENCH, INFIELD, OUTFIELD, POSITIONS, OUT_REASONS, DEFAULT_NAMES,
+    errorIds, DH_ON: !!TEAM.dh, ownDH, dhEnds, isDH, spotOf, dropDH, setDH, lineupCheck, matchOrder, counted, KINDS, OWN_KINDS, kindLabel, kindFromTitle, INNINGS, PER, LINEUP, firstName, BENCH, INFIELD, OUTFIELD, POSITIONS, OUT_REASONS, DEFAULT_NAMES,
     uid, todayISO, addDays, pretty, posKind,
     makeGame, makeTeam, defaultDepth, normalizeTeam, normalizeGame,
     canPlay, depthRank, isOut, available, posOf, benchIn, nameOf,

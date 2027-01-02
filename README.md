@@ -6,6 +6,7 @@ Don't rename or delete any of these repositories: the coaches' links and home-sc
 
 - **Change the app:** edit it here and raise `DM_VERSION` in `boot.js`. Every team gets it.
 - **Team settings** (name, logo, colors, run limit, innings, pitch rules, lineup size): `teams.js`.
+- **Relentless Chart** (Raiders): `relentless.js`. Saved as `rel/g-<game>` per game; `rel/a-<season>` is a season brought over from the coach's spreadsheet.
 - **Private teams:** a team marked private in both the `teams` table and `teams.js` can only be seen by its signed-in coaches.
 - **Data:** one Supabase project. `team_docs` holds each team's roster, games and stats, tagged by team;
   `team_members` lists who can edit which team. The database refuses writes across teams.
