@@ -123,7 +123,7 @@
     ["bbPct", "BB%", (x) => x.bbPct, pct, true],
     ["sb", "Steals", (x) => x.sb, (v) => v, true],
   ];
-  function Hitters({ H, nameOf, ratings, seasonsShown, D, onReport }) {
+  function Hitters({ qabOf, H, nameOf, ratings, seasonsShown, D, onReport }) {
     const [met, setMet] = useState("rv");
     const [open, setOpen] = useState(null);
     const M = HMET.find((m) => m[0] === met);
@@ -141,13 +141,13 @@
             <span className="track"><i style=${{ width: w(M[2](x)) + "%", background: US }}></i><em style=${{ left: w(avg) + "%" }}></em></span>
             <b>${M[3](M[2](x))}</b>
           </button>
-          ${open === x.id ? html`<${HitterCard} x=${x} nameOf=${nameOf} H=${H} seasonsShown=${seasonsShown} d=${D[x.id]} onReport=${onReport} />` : null}
+          ${open === x.id ? html`<${HitterCard} qabOf=${qabOf} x=${x} nameOf=${nameOf} H=${H} seasonsShown=${seasonsShown} d=${D[x.id]} onReport=${onReport} />` : null}
         </div>`)}
       </div>
       <div className="dim small" style=${{ marginTop: 6 }}>White tick = team average. ${met === "rv" ? "Run value+ scores every walk, hit, extra base and steal by how many runs it's worth; 100 is team average. Kids with few plate appearances are pulled toward 100 until they've earned it." : ""}${list.some((x) => x.pa < medPA * 0.6) ? " Orange game count = played much less than the rest (small sample; ranked in the lower middle for lineups)." : ""} Tap a kid for his full card.</div>
     </div>`;
   }
-  function HitterCard({ x, nameOf, H, seasonsShown, d, onReport }) {
+  function HitterCard({ qabOf, x, nameOf, H, seasonsShown, d, onReport }) {
     const adv = C.sumBatting(seasonsShown.map((se) => (se.show || {})[x.id]));
     const trend = x.last5.obp != null && x.prior.obp != null && x.prior.pa >= 8 ? x.last5.obp - x.prior.obp : null;
     const spark = x.log.map((q) => ((q.ab + q.bb) ? (q.h + q.bb) / (q.ab + q.bb) : 0));
@@ -166,7 +166,7 @@
           <line x1="0" x2=${SW} y1=${SH - 2 - (SH - 6) * 0.5} y2=${SH - 2 - (SH - 6) * 0.5} className="grid" />
           ${spark.map((v, i) => html`<circle key=${i} cx=${4 + i * ((SW - 8) / Math.max(1, spark.length - 1))} cy=${SH - 3 - (SH - 6) * v} r="3" fill=${x.log[i].res === "W" ? WIN : LOSS} />`)}
         </svg><small className="dim">Each dot is a game (blue win, orange loss); higher = on base more. Middle line = .500.</small></div>` : null}
-      ${adv ? html`<div className="ins-adv">${[["QAB%", adv["QAB%"] != null ? Math.round(parseFloat(adv["QAB%"])) + "%" : null], ["Contact%", adv["C%"] != null ? Math.round(parseFloat(adv["C%"])) + "%" : null], ["Pitches/PA", adv["PS/PA"]], ["2-strike battles", adv["2S+3%"] != null ? Math.round(parseFloat(adv["2S+3%"])) + "%" : null], ["AVG w/ RISP", adv["BA/RISP"]]].filter((q) => q[1] != null && q[1] !== "-" && q[1] !== "").map(([k, v]) => html`<span key=${k}><small>${k}</small> <b>${v}</b></span>`)}<small className="dim"> (GameChanger season export)</small></div>` : null}
+      ${adv ? html`<div className="ins-adv">${[[qabOf ? "GC QAB%" : "QAB%", adv["QAB%"] != null ? Math.round(parseFloat(adv["QAB%"])) + "%" : null], ["Contact%", adv["C%"] != null ? Math.round(parseFloat(adv["C%"])) + "%" : null], ["Pitches/PA", adv["PS/PA"]], ["2-strike battles", adv["2S+3%"] != null ? Math.round(parseFloat(adv["2S+3%"])) + "%" : null], ["AVG w/ RISP", adv["BA/RISP"]]].filter((q) => q[1] != null && q[1] !== "-" && q[1] !== "").map(([k, v]) => html`<span key=${k}><small>${k}</small> <b>${v}</b></span>`)}<small className="dim"> (GameChanger season export)</small></div>` : null}
       <button className="chip sm" onClick=${() => onReport(x.id)}>📋 Report card</button>
 
     </div>`;
@@ -398,14 +398,17 @@
     const nameTag = (id) => nameOf(id) + (gone(id) ? " (left)" : "");
     const R = {};
     const [report, setReport] = useState(null);
+    // the coach's own quality at-bat count, where there is one, in place of GameChanger's
+    const qabOf = window.DM_TEAM.relentless ? window.CRU_REL.qabOf(ctx, season, kind) : null;
+    const withQab = (line, id) => (line && qabOf && qabOf[id] != null ? { ...line, "QAB%": (qabOf[id] * 100).toFixed(2) } : line);
     const data = useMemo(() => {
       const H = A.hitterLines(boxed), P = A.pitcherLines(list);
       const advB = {}, advP = {};
-      H.list.forEach((h) => { advB[h.id] = C.sumBatting(seasonsShown.map((se) => (se.show || {})[h.id])); });
+      H.list.forEach((h) => { advB[h.id] = withQab(C.sumBatting(seasonsShown.map((se) => (se.show || {})[h.id])), h.id); });
       P.list.forEach((x) => { advP[x.id] = C.sumPitching(seasonsShown.map((se) => (se.pitch || {})[x.id])); });
       return { T: A.team(rec), take: A.takeaways(list, nameOf, R, gone, rec), wl: A.winsVsLosses(boxed.filter((g) => rec.includes(g))), inn: A.byInning(boxed),
         H, P, D: A.hitterDevelopment(H, advB), PD: A.pitcherDevelopment(P, advP) };
-    }, [JSON.stringify(list.map((g) => [g.date, g.us, g.them, g.kind, !!g.box])), JSON.stringify(R), JSON.stringify([team.roster, team.former])]); // eslint-disable-line
+    }, [JSON.stringify(list.map((g) => [g.date, g.us, g.them, g.kind, !!g.box])), JSON.stringify(R), JSON.stringify([team.roster, team.former]), JSON.stringify(qabOf)]); // eslint-disable-line
     const scope = (season === "all" ? "All seasons" : season) + (kind === "all" ? "" : " · " + C.kindLabel(kind));
     return html`<div className="season ins">
       <div className="fbar">
@@ -422,11 +425,11 @@
         <${Section} title="What the data says" sub=${`${scope} · ${list.length} games${boxed.length < list.length ? `, ${boxed.length} with box scores` : ""}`}><${Takeaways} items=${data.take} /><//>
         <${Section} title="Game by game" sub="Margin of each game, oldest to newest"><${GameFlow} games=${list} onOpen=${(g) => ctx.setSheet({ game: g })} /><//>
         ${data.wl.length ? html`<${Section} title="What wins games" sub="Per-game averages, ranked by how much they differ between wins and losses"><${WinsLosses} rows=${data.wl} /><//>` : null}
-        ${window.DM_TEAM.relentless ? html`<${Section} title="Relentless Scoring" sub="How the scoring lines up with winning, and where points come and go"><${window.CRU_REL.InsightsBlock} ...${ctx} season=${season} kind=${kind} nameOf=${nameOf} gone=${gone} WinsLosses=${WinsLosses} /><//>` : null}
+        ${window.DM_TEAM.relentless ? html`<${Section} title="Relentless Scoring" sub="How the scoring lines up with winning, and where points come and go"><${window.CRU_REL.InsightsBlock} ...${ctx} season=${season} kind=${kind} nameOf=${nameOf} gone=${gone} WinsLosses=${WinsLosses} /><//><${Section} title="Quality at-bats" sub="The coach's own count: how it lines up with winning, and who's trending"><${window.CRU_REL.QabInsights} ...${ctx} season=${season} kind=${kind} nameOf=${nameOf} gone=${gone} /><//>` : null}
         ${data.inn.length ? html`<${Section} title="Inning by inning" sub="Where runs are scored and allowed"><${Innings} rows=${data.inn} /><//>` : null}
-        ${data.H.list.length ? html`<${Section} title="Hitters" sub="Tap a kid for his card: strengths, what to work on, and how"><${Hitters} H=${data.H} nameOf=${nameTag} seasonsShown=${seasonsShown} D=${data.D} onReport=${setReport} /><//>` : null}
+        ${data.H.list.length ? html`<${Section} title="Hitters" sub="Tap a kid for his card: strengths, what to work on, and how"><${Hitters} qabOf=${qabOf} H=${data.H} nameOf=${nameTag} seasonsShown=${seasonsShown} D=${data.D} onReport=${setReport} /><//>` : null}
         ${data.H.list.length ? html`<${Section} title="Player trends" sub="How each kid is moving through the season"><${window.CRU_EXTRAS.Trends} games=${list} nameOf=${nameOf} gone=${gone} /><//>` : null}
-        ${data.H.list.length ? html`<${Section} title=${window.DM_TEAM.leadersOnly ? "Team leaders" : "Season awards"} sub=${`${scope} · current players only`}><${window.CRU_EXTRAS.SeasonAwards} games=${list} H=${data.H} P=${data.P} adv=${kind === "all" ? (id) => C.sumBatting(seasonsShown.map((se) => (se.show || {})[id])) : () => null} nameOf=${nameOf} gone=${gone} scope=${scope} say=${ctx.say} /><//>` : null}
+        ${data.H.list.length ? html`<${Section} title=${window.DM_TEAM.leadersOnly ? "Team leaders" : "Season awards"} sub=${`${scope} · current players only`}><${window.CRU_EXTRAS.SeasonAwards} games=${list} H=${data.H} P=${data.P} adv=${kind === "all" ? (id) => withQab(C.sumBatting(seasonsShown.map((se) => (se.show || {})[id])), id) : () => null} nameOf=${nameOf} gone=${gone} scope=${scope} say=${ctx.say} /><//>` : null}
         ${data.H.list.length ? html`<${Section} title="Lineup check" sub="Where kids have batted vs how they've produced"><${BiasChecks} H=${data.H} gone=${gone} nameOf=${nameOf} ratings=${R} /><//>` : null}
         ${data.P.list.length ? html`<${Section} title="Pitching" sub="Tap a pitcher for his card; pick one to filter the chart"><${Pitching} P=${data.P} nameOf=${nameTag} seasonsShown=${seasonsShown} PD=${data.PD} onReport=${setReport} /><//>` : null}
         ${data.H.list.length ? html`<${Section} title="Player report cards" sub="Hitting and pitching in one page per kid: strengths, spring focus, and how. Share as an image or PDF."><${ReportPicker} ids=${team.roster.map((p) => p.id).filter((id) => data.D[id] || data.PD[id])} nameOf=${nameOf} onPick=${setReport} /><//>` : null}

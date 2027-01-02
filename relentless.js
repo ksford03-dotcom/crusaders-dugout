@@ -8,7 +8,7 @@
   const CATS = [
     ["Hitting", [
       ["hit", "Single", "Single", 1, 1, true], ["big", "Big hit", "Extra-base hit (2 points)", 1, 2, true], ["bb", "BB / HBP", "Walk or hit by pitch", 1, 1, true], ["rbi", "RBI", "RBI", 1, 1, true], ["run", "Run", "Run scored", 1, 1, true],
-      ["hard", "Hard contact", "Hard contact", 1, 1], ["adv", "Advance runner", "Advanced a runner", 1, 1], ["qab", "Quality AB", "Quality at-bat", 1, 1], ["exec", "Executed", "Situational hitting: bunt, slash, hit-and-run, squeeze", 1, 1], ["roe", "Reach on error", "Reached on an error", 1, 1],
+      ["hard", "Hard contact", "Hard contact", 1, 1], ["adv", "Advance runner", "Advanced a runner", 1, 1], ["qab", "QAB point", "Quality at-bat (a Relentless point)", 1, 1], ["exec", "Executed", "Situational hitting: bunt, slash, hit-and-run, squeeze", 1, 1], ["roe", "Reach on error", "Reached on an error", 1, 1],
       ["k", "Strikeout", "Strikeout", -1, 1, true], ["wkout", "Weak out", "Weak out", -1, 1], ["wkcon", "Weak contact", "Weak contact", -1, 1], ["norbi", "No RBI, <2 outs", "Didn't drive in the run with less than 2 outs", -1, 1], ["noadv", "No advance", "Didn't advance the runner", -1, 1],
       ["noexec", "Didn't execute", "Didn't execute", -1, 1], ["sign", "Missed sign", "Missed sign", -1, 1], ["nocomp", "Not competitive", "Not a competitive at-bat", -1, 1]]],
     ["Baserunning", [["sb", "Stolen base", "Stolen base", 1, 1, true], ["hustle", "Hustle play", "Hustle play", 1, 1], ["brnoadv", "Didn't advance", "Didn't advance on the bases", -1, 1], ["nohust", "No hustle", "No hustle", -1, 1], ["bone", "Bonehead", "Bonehead mistake", -1, 1]]],
@@ -54,16 +54,77 @@
     return row;
   }
 
+  /* ---------- quality at-bats: the coach's own count, kept apart from the points ----------
+     In a player's row: "q" = quality at-bats; "pa" = a correction to the box score's plate appearances;
+     "h:pa" = plate appearances counted by hand before there was a box score. The box score can't see
+     sacrifices, so the higher of the two is used. A past season keeps them as { player: [qab, pa] }. */
+  const Q_KEYS = ["q", "pa", "h:pa"];
+  function boxPA(g, pid) {
+    if (!g || !g.box || !(g.box.batting || []).length) return null;
+    return g.box.batting.filter((b) => b.id === pid).reduce((t, b) => t + (b.ab || 0) + (b.bb || 0) + (b.hbp || 0), 0);
+  }
+  function qabLine(g, doc, pid) {
+    const row = ((doc && doc.players) || {})[pid] || {}, q = row.q || 0, box = boxPA(g, pid), hand = row["h:pa"];
+    const pa = box != null && row.pa != null ? row.pa : box != null ? Math.max(box, hand || 0) : hand != null ? hand : null;
+    return { q, pa: pa == null ? null : Math.max(pa, q), fixed: box != null && row.pa != null };
+  }
+  function setQab(g, doc, pid, key, n) {
+    const row = { ...(((doc && doc.players) || {})[pid] || {}) }; n = Math.max(0, n);
+    if (key === "q") { if (n) row.q = n; else delete row.q; return row; }
+    const box = boxPA(g, pid);
+    if (box == null) { if (n) row["h:pa"] = n; else delete row["h:pa"]; return row; }
+    delete row["h:pa"]; if (n === box) delete row.pa; else row.pa = n;
+    return row;
+  }
+  // a game counts once a coach has marked a quality at-bat in it; a player needs plate appearances
+  function qabRows(g, doc) {
+    const P = (doc && doc.players) || {};
+    if (!Object.values(P).some((r) => r.q)) return null;
+    const out = {};
+    new Set([...Object.keys(P), ...((g.box && g.box.batting) || []).map((b) => b.id)]).forEach((id) => { if (String(id).startsWith("guest:")) return; const x = qabLine(g, doc, id); if (x.pa) out[id] = [x.q, x.pa]; });
+    return Object.keys(out).length ? out : null;
+  }
+  const qabEvents = (C, docs, games) => everything(C, docs, games).filter((e) => e.qab);
+  const qabGame = (e) => { const t = Object.values(e.qab).reduce((a, [q, pa]) => [a[0] + q, a[1] + pa], [0, 0]); return { q: t[0], pa: t[1], rate: t[1] ? t[0] / t[1] : null }; };
+  // season lines. To be ranked a player needs one plate appearance per team game, so 3-for-4 doesn't lead the team
+  function qabTotals(list) {
+    const by = {};
+    list.forEach((e) => Object.keys(e.qab).forEach((id) => { const t = (by[id] = by[id] || { id, q: 0, pa: 0, games: 0 }); t.q += e.qab[id][0]; t.pa += e.qab[id][1]; t.games++; }));
+    const L = Object.values(by).filter((t) => t.pa).map((t) => ({ ...t, rate: t.q / t.pa, ranked: t.pa >= list.length }));
+    L.sort((a, b) => b.ranked - a.ranked || b.rate - a.rate || b.pa - a.pa);
+    L.forEach((t) => { t.rank = t.ranked ? 1 + L.filter((x) => x.ranked && x.rate > t.rate + 1e-9).length : null; });
+    return L;
+  }
+  // last five games against everything before, for players with enough plate appearances in both
+  function qabForm(list) {
+    const by = {};
+    list.forEach((e) => Object.keys(e.qab).forEach((id) => (by[id] = by[id] || []).push(e.qab[id])));
+    const sum = (A) => A.reduce((a, x) => [a[0] + x[0], a[1] + x[1]], [0, 0]);
+    return Object.keys(by).map((id) => { const now = sum(by[id].slice(-5)), was = sum(by[id].slice(0, -5)); return now[1] < 10 || was[1] < 20 ? null : { id, now: now[0] / now[1], before: was[0] / was[1], d: now[0] / now[1] - was[0] / was[1] }; }).filter(Boolean).sort((a, b) => b.d - a.d);
+  }
+  // players ranked well in one system and not the other
+  function qabGaps(list, Q, skip) {
+    const pts = {};
+    list.forEach((t) => { pts[t.id] = t.net / t.games; });
+    const A = Q.filter((t) => t.ranked && pts[t.id] != null && !skip(t.id)).map((t) => ({ id: t.id, rate: t.rate, per: pts[t.id] }));
+    A.forEach((x) => { x.rq = 1 + A.filter((y) => y.rate > x.rate + 1e-9).length; x.rp = 1 + A.filter((y) => y.per > x.per + 1e-9).length; x.gap = x.rp - x.rq; });
+    return A.filter((x) => Math.abs(x.gap) >= 3).sort((a, b) => Math.abs(b.gap) - Math.abs(a.gap));
+  }
+  // coach's rate by player for a scope, used where the app would otherwise show GameChanger's
+  const qabOf = (ctx, season, kind) => Object.fromEntries(qabTotals(pick(qabEvents(root.CRU, ctx.S.rel, ctx.games), season, kind)).map((t) => [t.id, t.rate]));
+
   // every charted game: the spreadsheet seasons, then this app's games, oldest first
-  function events(C, docs, games) {
+  const events = (C, docs, games) => everything(C, docs, games).filter((e) => Object.keys(e.rows).length);
+  function everything(C, docs, games) {
     const out = [];
     Object.keys(docs || {}).filter((p) => p.startsWith("rel/a-")).sort().forEach((p) => (docs[p].events || []).forEach((e, i) => out.push({
-      id: p + "#" + i, old: true, season: docs[p].season, date: e.date || null, label: e.label, kind: e.kind || null, home: e.home, us: e.us, them: e.them, notDistrict: !!e.notDistrict, rows: e.players || {} })));
+      id: p + "#" + i, old: true, season: docs[p].season, date: e.date || null, label: e.label, kind: e.kind || null, home: e.home, us: e.us, them: e.them, notDistrict: !!e.notDistrict, rows: e.players || {}, qab: e.qab || null })));
     (games || []).map((g) => ({ g, doc: (docs || {})["rel/g-" + g.id] || null, box: fromBox(g) })).forEach(({ g, doc, box }) => {
       const rows = {};
       new Set([...Object.keys((doc && doc.players) || {}), ...Object.keys(box || {})]).forEach((pid) => { const r = counts(doc, box, pid); if (Object.keys(r).length) rows[pid] = r; });
-      if (!Object.keys(rows).length) return;
-      out.push({ id: g.id, season: C.seasonOf(g.date), date: g.date, time: g.time || "", label: g.opponent || "Unnamed opponent", kind: C.kindOf(g), home: g.home, us: g.status === "final" ? g.us : null, them: g.status === "final" ? g.them : null, rows, boxed: !!box, byHand: !!(doc && doc.byHand), boxOnly: !doc || !Object.keys(doc.players || {}).length });
+      const qab = qabRows(g, doc);
+      if (!Object.keys(rows).length && !qab) return;
+      out.push({ id: g.id, season: C.seasonOf(g.date), date: g.date, time: g.time || "", label: g.opponent || "Unnamed opponent", kind: C.kindOf(g), home: g.home, us: g.status === "final" ? g.us : null, them: g.status === "final" ? g.them : null, rows, qab, boxed: !!box, byHand: !!(doc && doc.byHand), boxOnly: !doc || !Object.values(doc.players || {}).some((r) => Object.keys(r).some((k) => !Q_KEYS.includes(k))) });
     });
     const olds = out.filter((e) => e.old), news = out.filter((e) => !e.old).sort((a, b) => (a.date + a.time < b.date + b.time ? -1 : 1));
     return [...olds, ...news];
@@ -118,7 +179,7 @@
   }
   // where a row's points come from and go: biggest first
   const sources = (row, sign) => ALL.filter((c) => c.sign === sign && row[c.key]).map((c) => ({ ...c, n: row[c.key], p: row[c.key] * c.pts })).sort((a, b) => b.p - a.p);
-  const api = { insight, form, sources, CATS, ALL, BY, AUTO, fromBox, canHand, counts, points, setCount, events, pick, totals };
+  const api = { boxPA, qabLine, setQab, qabRows, qabEvents, qabGame, qabTotals, qabForm, qabGaps, qabOf, insight, form, sources, CATS, ALL, BY, AUTO, fromBox, canHand, counts, points, setCount, events, pick, totals };
   root.CRU_REL = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof React === "undefined" || typeof htm === "undefined") return;
@@ -139,8 +200,8 @@
     const full = (id) => C.playerName(team, stats, id);
     const p = { ...ctx, ev, nm, full };
     return html`<div className="season rel">
-      <div className="seg" style=${{ marginBottom: 10 }}>${[["rank", "Rankings"], ["score", "Score a game"]].map(([v, l]) => html`<button key=${v} className=${"segb" + (mode === v ? " on" : "")} style=${{ flex: 1 }} onClick=${() => setMode(v)}>${l}</button>`)}</div>
-      ${mode === "rank" ? html`<${Rankings} ...${p} />` : html`<${ScoreGame} ...${p} />`}
+      <div className="seg" style=${{ marginBottom: 10 }}>${[["rank", "Points"], ["qab", "QABs"], ["score", "Score a game"]].map(([v, l]) => html`<button key=${v} className=${"segb" + (mode === v ? " on" : "")} style=${{ flex: 1 }} onClick=${() => setMode(v)}>${l}</button>`)}</div>
+      ${mode === "rank" ? html`<${Rankings} ...${p} />` : mode === "qab" ? html`<${QabRankings} ...${p} />` : html`<${ScoreGame} ...${p} />`}
     </div>`;
   }
 
@@ -178,7 +239,10 @@
       setRel(gm.id, p.id, (d) => setCount(d, box, p.id, key, (counts(d, box, p.id)[key] || 0) + by));
       setLast({ pid: p.id, key, by });
     };
-    const undo = () => { const u = last; setRel(gm.id, u.pid, (d) => setCount(d, box, u.pid, u.key, (counts(d, box, u.pid)[u.key] || 0) - u.by)); setLast(null); };
+    const undo = () => { const u = last; if (u.qab) { setRel(gm.id, u.pid, (d) => { const x = qabLine(gm, d, u.pid); return setQab(gm, d, u.pid, u.qab, (u.qab === "q" ? x.q : x.pa || 0) - u.by); }); setLast(null); return; } setRel(gm.id, u.pid, (d) => setCount(d, box, u.pid, u.key, (counts(d, box, u.pid)[u.key] || 0) - u.by)); setLast(null); };
+    const ql = p ? qabLine(gm, doc, p.id) : null;
+    const qset = (key, by) => { if (!p) return; const now = (d) => { const x = qabLine(gm, d, p.id); return key === "q" ? x.q : x.pa || 0; }; if (by < 0 && !now(doc)) return; setRel(gm.id, p.id, (d) => setQab(gm, d, p.id, key, now(d) + by)); setLast({ pid: p.id, qab: key, by }); };
+    const qbtn = (key, label, full, n, cls) => html`<div className=${"relbtn " + cls + (n ? " has" : "")}><button className="relmain" disabled=${!canEdit} aria-label=${"Add " + full} onClick=${() => qset(key, 1)}><span>${label}${key === "pa" && ql.fixed ? html` <i>edited</i>` : null}</span>${n ? html`<b>${n}</b>` : html`<b className="zero">+</b>`}</button>${n && canEdit ? html`<button className="relless" aria-label=${"Remove one " + full} onClick=${() => qset(key, -1)}>−</button>` : null}</div>`;
     const fixed = (c) => p && box && (((doc || {}).players || {})[p.id] || {})[c.key] != null;
     return html`<div>
       <select aria-label="Game" value=${gid} onChange=${(e) => { setGid(e.target.value); setLast(null); }} style=${{ width: "100%" }}>${byDate.map((x) => html`<option key=${x.id} value=${x.id}>${C.pretty(x.date)} ${x.home === false ? "@" : "vs."} ${x.opponent || "Unnamed"}${C.kindOf(x) ? " (" + C.kindLabel(C.kindOf(x)) + ")" : ""}</option>`)}</select>
@@ -188,6 +252,9 @@
       <div className=${"relpl" + (p ? " strip" : "")}>${p ? html`<button className="relp all" onClick=${() => setPid(null)}>All</button>` : null}${here.map((x) => { const t = points(counts(doc, box, x.id)); return html`<button key=${x.id} className=${"relp" + (x.id === pid ? " on" : "")} onClick=${() => setPid(x.id)}><span>${nm(x.id)}</span><b className=${x.id === pid ? "" : tone(t.net)}>${t.pos || t.neg ? sgn(t.net) : "·"}</b></button>`; })}</div>
       ${!p ? html`<div className="dim" style=${{ textAlign: "center", padding: "16px 0" }}>Tap a player to score him.</div>` : html`
       <div className="relhd"><b style=${{ fontSize: 18 }}>${nm(p.id)}</b><span className="dim small grow">+${pt.pos} / −${pt.neg}</span>${last ? html`<button className="chip sm" onClick=${undo}>Undo</button>` : null}<b className=${tone(pt.net)} style=${{ fontSize: 22 }}>${sgn(pt.net)}</b></div>
+      <div className="relgrp">Quality at-bats <span style=${{ textTransform: "none", letterSpacing: 0, fontWeight: 600 }}>· separate from the points</span></div>
+      <div className="relcols">${qbtn("q", "QAB", "quality at-bat", ql.q, "plus")}${qbtn("pa", "Plate app.", "plate appearance", ql.pa || 0, "info")}</div>
+      <div className="dim small" style=${{ margin: "4px 2px 0" }}>${box ? "Plate appearances come from the box score. Add one for a sacrifice." : "Plate appearances fill in when you load the box score."}</div>
       ${CATS.map((grp) => html`<div key=${grp.title}><div className="relgrp">${grp.title}</div><div className="relcols">${[1, -1].map((sg) => html`<div key=${sg} className="relcol">${grp.list.filter((c) => c.sign === sg && (!c.auto || box || hand)).map((c) => { const n = row[c.key] || 0; return html`<div key=${c.key} className=${"relbtn " + (sg > 0 ? "plus" : "minus") + (n ? " has" : "") + (c.auto && box ? " auto" : "")}>
           <button className="relmain" disabled=${!canEdit} aria-label=${"Add " + c.full} onClick=${() => bump(c.key, 1)}><span>${c.label}${fixed(c) ? html` <i>edited</i>` : null}</span>${n ? html`<b>${n}</b>` : html`<b className="zero">+</b>`}</button>
           ${n && canEdit ? html`<button className="relless" aria-label=${"Remove one " + c.full} onClick=${() => bump(c.key, -1)}>−</button>` : null}</div>`; })}</div>`)}</div></div>`)}`}
@@ -269,10 +336,98 @@
       ${T.map((t) => html`<div key=${t.id}><button className="relgame" onClick=${() => setOpen(open === t.id ? null : t.id)}><span className="dim small" style=${{ width: 18 }}>${t.rank}</span><b className="grow">${nm(t.id)}</b><span className="small dim">+${t.pos} / −${t.neg}</span><b className=${tone(t.net)} style=${{ minWidth: 36, textAlign: "right" }}>${sgn(t.net)}</b></button>${open === t.id ? html`<div style=${{ padding: "2px 4px 10px" }}><${Breakdown} row=${t.row} /></div>` : null}</div>`)}
     <//>`;
   }
+  /* ---------- quality at-bats on screen ---------- */
+  const pc = (x) => (x == null ? "–" : Math.round(x * 100) + "%");
+  const useQab = (S, games) => useMemo(() => qabEvents(C, S.rel, games), [S.rel, games]);
+  const wl = (e) => (e.us == null || e.them == null ? "" : e.us > e.them ? "W" : e.us < e.them ? "L" : "T");
+  const meta = (e) => `${e.date ? C.pretty(e.date) : "No date"}${e.kind ? " · " + C.kindLabel(e.kind) : ""}${wl(e) ? ` · ${wl(e)} ${e.us}-${e.them}` : ""}`;
+  const openQ = (setSheet, id, list, title) => setSheet({ relPlayer: id, relQab: true, relList: list.map((e) => e.id), relTitle: title });
+  const needPA = (n) => `${n} plate appearance${n === 1 ? "" : "s"}`;
+
+  function QabRankings({ S, games, team, nm, setSheet }) {
+    const ev = useQab(S, games), seasons = [...new Set(ev.map((e) => e.season))], now = C.seasonOf(C.todayISO());
+    const [season, setSeason] = useState(seasons.includes(now) ? now : seasons[seasons.length - 1] || now), [view, setView] = useState("all");
+    const list = pick(ev, season, view), T = qabTotals(list), sum = T.reduce((a, t) => [a[0] + t.q, a[1] + t.pa], [0, 0]), scrim = pick(ev, season, "scrimmage").length;
+    const views = [["all", "Season"], ["last5", "Last 5"], ["last10", "Last 10"], ...C.KINDS.filter(([v]) => v !== "scrimmage"), ["scrimmage", "Scrimmages"]];
+    const title = `${season}, ${views.find((x) => x[0] === view)[1].toLowerCase()}`, few = T.some((t) => !t.ranked);
+    return html`<div>
+      <div className="row" style=${{ gap: 4, flexWrap: "wrap" }}>${[...new Set([...seasons, now])].map((s) => html`<button key=${s} className=${"chip sm" + (s === season ? " on" : "")} onClick=${() => setSeason(s)}>${s}</button>`)}</div>
+      <div className="row" style=${{ gap: 4, marginTop: 6, flexWrap: "wrap" }}>${views.map(([v, l]) => html`<button key=${v} className=${"chip sm" + (v === view ? " on" : "")} onClick=${() => setView(v)}>${l}</button>`)}</div>
+      ${!T.length ? html`<div className="panel" style=${{ marginTop: 12 }}><b>No quality at-bats here yet.</b><div className="dim small" style=${{ marginTop: 4 }}>Mark them in <b>Score a game</b>. A game shows up once it has plate appearances, from the box score or by hand.</div></div>` : html`
+      <div className="dim small" style=${{ margin: "9px 2px 6px", lineHeight: 1.4 }}>${list.length} game${list.length === 1 ? "" : "s"}.${view !== "scrimmage" && scrim ? ` ${scrim} scrimmage${scrim === 1 ? "" : "s"} tracked but not counted.` : ""}${few ? ` Ranked with at least ${needPA(list.length)}.` : ""}</div>
+      <table className="stbl reltbl"><thead><tr><th style=${{ textAlign: "left" }}>#</th><th style=${{ textAlign: "left" }}>Player</th><th>QAB</th><th>PA</th><th>QAB %</th></tr></thead>
+        <tbody>${T.map((t) => html`<tr key=${t.id} className=${t.ranked ? "" : "faded"} onClick=${() => openQ(setSheet, t.id, list, title)}><td style=${{ textAlign: "left" }} className="dim">${t.rank || "–"}</td><td style=${{ textAlign: "left", fontWeight: 800 }}>${nm(t.id)}${C.hasLeft(team, t.id) ? html` <span className="dim small">left</span>` : null}</td><td>${t.q}</td><td>${t.pa}</td><td><b>${pc(t.rate)}</b></td></tr>`)}
+          <tr className="tot"><td></td><td style=${{ textAlign: "left" }}>Team</td><td>${sum[0]}</td><td>${sum[1]}</td><td>${pc(sum[0] / sum[1])}</td></tr></tbody></table>
+      <div className="sec-t">Game by game</div>
+      <div className="list">${[...list].reverse().map((e) => { const x = qabGame(e); return html`<button key=${e.id} className="relgame" onClick=${() => setSheet({ relGame: e.id, relQab: true })}><span className="grow"><b>${where(e)}</b><small>${meta(e)}</small></span><span className="small dim">${x.q} of ${x.pa}</span><b style=${{ minWidth: 40, textAlign: "right" }}>${pc(x.rate)}</b></button>`; })}</div>`}
+    </div>`;
+  }
+  function QabPlayer({ sheet, ev, full, Sheet, setSheet, onClose }) {
+    const list = ev.filter((e) => sheet.relList.includes(e.id)), t = qabTotals(list).find((x) => x.id === sheet.relPlayer) || { q: 0, pa: 0, rate: null };
+    return html`<${Sheet} title=${full(sheet.relPlayer)} onClose=${onClose} tall>
+      <div className="row" style=${{ alignItems: "baseline", marginBottom: 6 }}><b style=${{ fontSize: 26 }}>${pc(t.rate)}</b><span className="dim small grow">${t.q} quality at-bats in ${t.pa} plate appearances${t.rank ? ` · ranked ${t.rank}` : ""} · ${sheet.relTitle}</span></div>
+      <div className="list">${[...list].reverse().filter((e) => e.qab[sheet.relPlayer]).map((e) => { const [q, pa] = e.qab[sheet.relPlayer]; return html`<button key=${e.id} className="relgame" onClick=${() => setSheet({ relGame: e.id, relQab: true })}><span className="grow"><b>${where(e)}</b><small>${meta(e)}</small></span><b>${q} of ${pa}</b></button>`; })}</div>
+    <//>`;
+  }
+  function QabGame({ sheet, ev, nm, Sheet, onClose }) {
+    const e = ev.find((x) => x.id === sheet.relGame);
+    if (!e) return null;
+    const x = qabGame(e), L = Object.keys(e.qab).map((id) => ({ id, q: e.qab[id][0], pa: e.qab[id][1] })).sort((a, b) => b.q / b.pa - a.q / a.pa || b.pa - a.pa);
+    return html`<${Sheet} title=${where(e)} onClose=${onClose} tall>
+      <div className="dim small" style=${{ marginBottom: 8 }}>${meta(e)}. Team: ${x.q} quality at-bats in ${x.pa} plate appearances, <b>${pc(x.rate)}</b>.</div>
+      ${L.map((t) => html`<div key=${t.id} className="relgame"><b className="grow">${nm(t.id)}</b><span className="small dim">${t.q} of ${t.pa}</span><b style=${{ minWidth: 44, textAlign: "right" }}>${pc(t.q / t.pa)}</b></div>`)}
+    <//>`;
+  }
+  // Stats tab: the coach's count beside GameChanger's
+  function QabTable({ S, games, team, stats, setSheet, season, kind }) {
+    const ev = useQab(S, games), [sort, setSort] = useState({ k: "rate", dir: -1 }), list = pick(ev, season, kind), T = qabTotals(list);
+    const head = html`<div className="sec-t row" style=${{ justifyContent: "space-between" }}><span>Quality at-bats</span><span className="dim small">${season === "all" ? "All seasons" : season}</span></div>`;
+    if (!T.length) return html`<div>${head}<div className="dim small">None marked for ${scopeName(season, kind)} yet.</div></div>`;
+    // GameChanger's count comes from the season export, so it only lines up when every game type is shown, for seasons the coach counted too
+    const SE = kind === "all" ? ((stats && stats.seasons) || []).filter((x) => (season === "all" || x.label === season) && list.some((e) => e.season === x.label)) : [];
+    const gc = (id) => { const t = SE.reduce((a, x) => { const r = (x.show || {})[id] || {}; return [a[0] + (Number(r.QAB) || 0), a[1] + (Number(r.PA) || 0)]; }, [0, 0]); return t[1] ? t[0] / t[1] : null; };
+    const A = T.map((t) => ({ ...t, gc: gc(t.id) })), v = (t) => (t[sort.k] == null ? -1 : t[sort.k]);
+    const rows = [...A].sort((a, b) => (sort.k === "rate" ? b.ranked - a.ranked : 0) || (v(a) - v(b)) * sort.dir), sum = T.reduce((a, t) => [a[0] + t.q, a[1] + t.pa], [0, 0]);
+    const all = SE.reduce((a, x) => { Object.values(x.show || {}).forEach((r) => { a[0] += Number(r.QAB) || 0; a[1] += Number(r.PA) || 0; }); return a; }, [0, 0]);
+    const cols = [["rate", "QAB %"], ["q", "QAB"], ["pa", "PA"], ["games", "Games"], ...(SE.length ? [["gc", "GC QAB %"]] : [])];
+    return html`<div>${head}
+      <div className="stwrap"><table className="stbl"><thead><tr><th className="stick">Player</th>${cols.map(([k, l]) => html`<th key=${k} className=${sort.k === k ? "on" : ""} onClick=${() => setSort((o) => ({ k, dir: o.k === k ? -o.dir : -1 }))}>${l}${sort.k === k ? (sort.dir < 0 ? "▾" : "▴") : ""}</th>`)}</tr></thead>
+        <tbody>${rows.map((t) => html`<tr key=${t.id} className=${t.ranked ? "" : "faded"} onClick=${() => openQ(setSheet, t.id, list, scopeName(season, kind))}><td className="stick">${C.playerName(team, stats, t.id)}${C.hasLeft(team, t.id) ? html` <span className="dim">(left)</span>` : null}</td><td><b>${pc(t.rate)}</b></td><td>${t.q}</td><td>${t.pa}</td><td>${t.games}</td>${SE.length ? html`<td className="dim">${pc(t.gc)}</td>` : null}</tr>`)}
+          <tr className="tot"><td className="stick">Team</td><td>${pc(sum[0] / sum[1])}</td><td>${sum[0]}</td><td>${sum[1]}</td><td>${list.length}</td>${SE.length ? html`<td className="dim">${pc(all[1] ? all[0] / all[1] : null)}</td>` : null}</tr></tbody></table></div>
+      <div className="dim small" style=${{ marginTop: 4 }}>The coaches' count.${SE.length ? " GC is GameChanger's, which uses its own rules." : ""}${scrimNote(ev, season, kind)}${T.some((t) => !t.ranked) ? ` Greyed players have fewer than ${needPA(list.length)}.` : ""} Tap a player for his games.</div>
+    </div>`;
+  }
+  function QabInsights({ S, games, setSheet, season, kind, nameOf, gone }) {
+    const ev = useQab(S, games), list = pick(ev, season, kind), T = qabTotals(list), [sel, setSel] = useState(null);
+    const pts = useMemo(() => totals(pick(events(C, S.rel, games), season, kind)), [S.rel, games, season, kind]);
+    if (!T.length) return html`<div className="dim small">None marked for ${scopeName(season, kind)} yet.</div>`;
+    const G = list.map((e) => ({ e, ...qabGame(e), res: wl(e) })), F = G.filter((g) => g.res), of = (r) => F.filter((g) => g.res === r).map((g) => g.rate);
+    const rec = (A) => { const n = (r) => A.filter((g) => g.res === r).length; return A.length ? `${n("W")}-${n("L")}${n("T") ? "-" + n("T") : ""}` : "–"; };
+    const tiles = [["In wins", pc(mean(of("W"))), "of trips, average game"], ["In losses", pc(mean(of("L"))), "of trips, average game"], ["50% or better", rec(F.filter((g) => g.rate >= 0.5)), "record"], ["Below 50%", rec(F.filter((g) => g.rate < 0.5)), "record"]];
+    const fm = qabForm(list).filter((x) => !gone(x.id)), up = fm.filter((x) => x.d >= 0.08).slice(0, 3), down = fm.filter((x) => x.d <= -0.08).slice(-3).reverse(), gaps = qabGaps(pts, T, gone).slice(0, 5);
+    const mover = (x) => html`<button key=${x.id} className="relgame" onClick=${() => openQ(setSheet, x.id, list, scopeName(season, kind))}><b className="grow">${nameOf(x.id)}</b><span className="small dim">was ${pc(x.before)}</span><b className=${x.d > 0 ? "wtxt" : "ltxt"} style=${{ minWidth: 40, textAlign: "right" }}>${pc(x.now)}</b></button>`;
+    const col = root.DM_TEAM.chart, w = 340, h = 130, l = 30, step = (w - l - 4) / G.length, bw = Math.max(3, Math.min(16, step - 3)), y = (v) => 8 + (1 - v) * (h - 16), s = sel != null ? G[sel] : null;
+    return html`<div>
+      ${F.length ? html`<div className="ins-kpis">${tiles.map(([k, v, t]) => html`<div key=${k} className="ins-kpi"><span>${k}</span><b>${v}</b><small>${t}</small></div>`)}</div>` : null}
+      <div className="ins-sub" style=${{ marginTop: 12 }}>QAB % by game</div>
+      <svg viewBox=${`0 0 ${w} ${h}`} className="ins-svg" role="img" aria-label="Team quality at-bat percentage in each game">
+        ${[0, 0.5, 1].map((v) => html`<g key=${v}><line x1=${l} x2=${w - 4} y1=${y(v)} y2=${y(v)} className=${v === 0.5 ? "ax0" : "grid"} /><text x=${l - 4} y=${y(v) + 3} className="tick" textAnchor="end">${pc(v)}</text></g>`)}
+        ${G.map((g, i) => html`<g key=${g.e.id} onClick=${() => setSel(sel === i ? null : i)} style=${{ cursor: "pointer" }}><rect x=${l + i * step} y="0" width=${step} height=${h} fill="transparent" /><rect x=${l + i * step + (step - bw) / 2} y=${y(g.rate)} width=${bw} height=${y(0) - y(g.rate)} rx="2" fill=${g.res === "W" ? col.WIN : col.LOSS} opacity=${sel == null || sel === i ? 1 : 0.35} /></g>`)}
+      </svg>
+      <div className="ins-legend"><span><i style=${{ background: col.WIN }}></i>Win</span><span><i style=${{ background: col.LOSS }}></i>Loss${G.some((g) => g.res !== "W" && g.res !== "L") ? ", tie or no score" : ""}</span></div>
+      ${s ? html`<div className="ins-tip"><b>${pc(s.rate)}</b> ${where(s.e)} · ${meta(s.e)} <button className="chip sm" onClick=${() => setSheet({ relGame: s.e.id, relQab: true })}>Players</button></div>` : html`<div className="dim small">Tap a bar for that game.</div>`}
+      ${up.length || down.length ? html`<div className="ins-sub" style=${{ marginTop: 12 }}>Last 5 games vs before</div>${up.length ? html`<div className="relgrp">Heating up</div>${up.map(mover)}` : null}${down.length ? html`<div className="relgrp">Cooling off</div>${down.map(mover)}` : null}` : null}
+      ${gaps.length ? html`<div className="ins-sub" style=${{ marginTop: 12 }}>Better in one system than the other</div>${gaps.map((x) => html`<button key=${x.id} className="relgame" onClick=${() => openQ(setSheet, x.id, list, scopeName(season, kind))}><span className="grow"><b>${nameOf(x.id)}</b><small>${x.gap > 0 ? "Better at-bats than his points show" : "More points than his at-bats show"}</small></span><span className="small" style=${{ textAlign: "right" }}>QAB #${x.rq}<br/><span className="dim">Points #${x.rp}</span></span></button>`)}
+        <div className="dim small" style=${{ marginTop: 4 }}>Ranks among players with at least ${needPA(list.length)}. Points are per game and include running and defense.</div>` : null}
+      ${scrimNote(ev, season, kind) ? html`<div className="dim small" style=${{ marginTop: 6 }}>${scrimNote(ev, season, kind).trim()}</div>` : null}
+    </div>`;
+  }
+
   function Sheets(ctx) {
     const ev = useMemo(() => events(C, ctx.S.rel, ctx.games), [ctx.S.rel, ctx.games]);
     const full = (id) => C.playerName(ctx.team, ctx.stats, id), p = { ...ctx, ev, full, nm: (id) => C.firstName(full(id)) };
+    if (ctx.sheet.relQab) { const q = { ...p, ev: qabEvents(C, ctx.S.rel, ctx.games) }; return ctx.sheet.relPlayer ? html`<${QabPlayer} ...${q} />` : html`<${QabGame} ...${q} />`; }
     return ctx.sheet.relPlayer ? html`<${PlayerSheet} ...${p} />` : html`<${GameSheet} ...${p} />`;
   }
-  Object.assign(api, { ChartTab, Sheets, StatsTable, InsightsBlock });
+  Object.assign(api, { ChartTab, Sheets, StatsTable, InsightsBlock, QabTable, QabInsights });
 })(typeof globalThis !== "undefined" ? globalThis : this);

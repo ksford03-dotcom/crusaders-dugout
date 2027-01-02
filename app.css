@@ -392,3 +392,4 @@ select{font:inherit;color:var(--chalk);background:rgba(255,255,255,.08);border:1
 .tabs.nine .tab{flex:1 1 auto;font-size:10px;letter-spacing:-.02em;padding-left:1px;padding-right:1px}
 .tabs.nine .tab.two{flex:0 0 auto;width:min-content;line-height:1.1;padding:6px 1px 4px}
 .relall th.plus{color:#9fd67a}.relall th.minus{color:#ff8f88}
+.relbtn.info{border-left-color:var(--accent)}.relbtn.info.has{background:rgba(var(--accent-rgb),.2)}

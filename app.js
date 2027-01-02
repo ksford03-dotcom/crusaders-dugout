@@ -1492,7 +1492,7 @@
   /* ============================================================ */
   const STAT_COLS = [
     ["PA", "PA"], ["AVG", "AVG"], ["OBP", "OBP"], ["OPS", "OPS"], ["R", "R"], ["RBI", "RBI"],
-    ["SB", "SB"], ["BB", "BB"], ["SO", "SO"], ["XBH", "XBH"], ["QAB%", "QAB%"], ["C%", "C%"],
+    ["SB", "SB"], ["BB", "BB"], ["SO", "SO"], ["XBH", "XBH"], ["QAB%", TEAM.relentless ? "GC QAB%" : "QAB%"], ["C%", "C%"],
   ];
   // what each stat means (hitting / pitching kept apart where the same letters mean different things)
   const HELP_BAT = {
@@ -1503,7 +1503,7 @@
     OBP: "On-base %: how often he reaches by hit, walk or HBP", SLG: "Slugging: total bases ÷ at-bats (rewards extra-base hits)",
     OPS: "OBP + SLG: one number for getting on and hitting for power", XBH: "Extra-base hits (2B + 3B + HR)", TB: "Total bases (1 per single, 2 per double…)",
     QAB: "Quality at-bats: 3+ pitches after 2 strikes, 6+ pitches, an extra-base hit, a hard-hit ball, a walk/HBP, or a sacrifice",
-    "QAB%": "Share of plate appearances that were quality at-bats", "C%": "Contact %: at-bats without a strikeout",
+    "QAB%": "Share of plate appearances that were quality at-bats" + (TEAM.relentless ? ", by GameChanger's rules. The coach's own count is in the Quality at-bats table below." : ""), "C%": "Contact %: at-bats without a strikeout",
     "BB/K": "Walks per strikeout (plate discipline)", "PS/PA": "Pitches seen per plate appearance", "2S+3%": "Share of PAs where he saw 3+ pitches after getting to 2 strikes",
     "6+%": "Share of PAs lasting 6+ pitches", "BA/RISP": "Batting average with runners on 2nd or 3rd", LOB: "Runners he left on base",
     "2OUTRBI": "RBIs with 2 outs", SAC: "Sacrifices", ROE: "Reached on error",
@@ -1733,7 +1733,7 @@
         </div>`)}
       </div>` : null}
       <${PlayerStats} ...${ctx} season=${season} />
-      ${TEAM.relentless ? html`<${window.CRU_REL.StatsTable} ...${ctx} season=${season} kind=${kind} />` : null}
+      ${TEAM.relentless ? html`<${window.CRU_REL.StatsTable} ...${ctx} season=${season} kind=${kind} /><${window.CRU_REL.QabTable} ...${ctx} season=${season} kind=${kind} />` : null}
       <div className="dim small" style=${{ textAlign: "center", margin: "16px 0 4px", opacity: .6 }}>App version ${window.CRU_VERSION || "?"}</div>
       ${TEAM.noSits ? null : html`<div className="sec-t">Sit totals <span className="dim small">(${season === "all" ? "all" : season} final games in the app)</span></div>
       <div className="slist">

@@ -6,6 +6,7 @@ Don't rename or delete any of these repositories: the coaches' links and home-sc
 
 - **Change the app:** edit it here and raise `DM_VERSION` in `boot.js`. Every team gets it.
 - **Team settings** (name, logo, colors, run limit, innings, pitch rules, lineup size): `teams.js`.
+- **Quality at-bats** (Raiders): the coach's own QAB and PA counts, kept beside the Relentless rows (`q` and `pa`; `qab` in a past season). Also in `relentless.js`.
 - **Relentless Scoring** (Raiders): `relentless.js`, its own tab plus a section on Stats and on Insights. Saved as `rel/g-<game>` per game; `rel/a-<season>` is a season brought over from the coach's spreadsheet.
 - **Private teams:** a team marked private in both the `teams` table and `teams.js` can only be seen by its signed-in coaches.
 - **Data:** one Supabase project. `team_docs` holds each team's roster, games and stats, tagged by team;
