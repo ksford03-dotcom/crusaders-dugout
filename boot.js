@@ -1,7 +1,7 @@
 /* The one place that lists the app's files and its version. Every team page loads this
    file, and so does the offline helper (sw.js), so a change here reaches every team.
    To release a change: edit the file, then raise DM_VERSION. */
-self.DM_VERSION = "31";
+self.DM_VERSION = "32";
 self.DM_BASE = "/crusaders-dugout/";
 self.DM_FILES = ["app.css", "config.js", "teams.js", "logic.js", "lineup.js", "analytics.js", "workload.js", "awards.js", "extras.js", "insights.js", "app.js"]
   .map((f) => self.DM_BASE + f + "?v=" + self.DM_VERSION);

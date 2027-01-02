@@ -821,8 +821,10 @@
   }
 
   /* every game with its type, one tap each */
-  function KindsSheet({ ordered, setGame, canEdit, onClose }) {
-    const list = [...ordered].sort((a, b) => (a.date + (a.time || "")).localeCompare(b.date + (b.time || "")));
+  function KindsSheet({ ordered, stats, setStats, setGame, canEdit, onClose }) {
+    const past = ((stats && stats.seasons) || []).flatMap((se) => (se.games || []).map((x, i) => ({ ...x, id: `hist:${se.id}:${i}`, opponent: x.opp, sid: se.id, idx: i })));
+    const mark = (x, kind) => (x.sid ? setStats((st) => ({ ...st, seasons: st.seasons.map((se) => (se.id !== x.sid ? se : { ...se, games: se.games.map((y, j) => (j === x.idx ? { ...y, kind } : y)) })) })) : setGame(x.id, (y) => ({ ...y, kind })));
+    const list = [...past, ...ordered].sort((a, b) => (a.date + (a.time || "")).localeCompare(b.date + (b.time || "")));
     const labels = [...new Set(list.map((x) => C.seasonOf(x.date)))];
     const [season, setSeason] = useState(() => (labels.includes(C.seasonOf(C.todayISO())) ? C.seasonOf(C.todayISO()) : labels[labels.length - 1]));
     const shown = list.filter((x) => C.seasonOf(x.date) === season), left = shown.filter((x) => !C.kindOf(x)).length;
@@ -830,8 +832,8 @@
       ${labels.length > 1 ? html`<div className="row" style=${{ gap: 4, marginBottom: 8, flexWrap: "wrap" }}>${labels.map((l) => html`<button key=${l} className=${"chip sm" + (season === l ? " on" : "")} onClick=${() => setSeason(l)}>${l}</button>`)}</div>` : null}
       <div className="dim small" style=${{ marginBottom: 6 }}>${left ? `${left} of ${shown.length} still to mark. ` : "All marked. "}Tap a type to set it, or tap it again to clear it.</div>
       ${shown.map((x) => { const k = C.kindOf(x); return html`<div key=${x.id} style=${{ padding: "8px 0", borderTop: "1px solid rgba(255,255,255,.08)" }}>
-        <div style=${{ marginBottom: 5 }}><b>${x.home === false ? "@ " : "vs. "}${x.opponent || "Unnamed opponent"}</b> <span className="dim small">${C.pretty(x.date)}${x.time ? " " + C.fmtTime(x.time) : ""}</span></div>
-        <div className="row" style=${{ gap: 5, flexWrap: "wrap" }}>${C.KINDS.map(([v, l]) => html`<button key=${v} aria-pressed=${k === v} className=${"chip sm" + (k === v ? " on" : "")} disabled=${!canEdit} onClick=${() => setGame(x.id, (y) => ({ ...y, kind: k === v ? null : v }))}>${l}</button>`)}</div>
+        <div style=${{ marginBottom: 5 }}><b>${x.home === false ? "@ " : "vs. "}${x.opponent || "Unnamed opponent"}</b> <span className="dim small">${C.pretty(x.date)}${x.time ? " " + C.fmtTime(x.time) : ""}${x.sid ? ` · ${x.us > x.them ? "W" : x.us < x.them ? "L" : "T"} ${x.us}-${x.them}` : ""}</span></div>
+        <div className="row" style=${{ gap: 5, flexWrap: "wrap" }}>${C.KINDS.map(([v, l]) => html`<button key=${v} aria-pressed=${k === v} className=${"chip sm" + (k === v ? " on" : "")} disabled=${!canEdit} onClick=${() => mark(x, k === v ? null : v)}>${l}</button>`)}</div>
       </div>`; })}
     <//>`;
   }
@@ -1230,10 +1232,13 @@
   async function pdfWords(file) {
     const lib = await loadPdfJs();
     const doc = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
-    const page = await doc.getPage(1);
-    const vp = page.getViewport({ scale: 1 });
-    const tc = await page.getTextContent();
-    return C.splitRuns(tc.items.map((it) => ({ str: it.str, x: it.transform[4], w: it.width, y: vp.height - it.transform[5] })));
+    const out = []; let down = 0;   // long box scores run onto a second page: read them as one tall page
+    for (let n = 1; n <= doc.numPages; n++) {
+      const page = await doc.getPage(n), vp = page.getViewport({ scale: 1 }), tc = await page.getTextContent();
+      out.push(...C.splitRuns(tc.items.map((it) => ({ str: it.str, x: it.transform[4], w: it.width, y: down + vp.height - it.transform[5] }))));
+      down += vp.height;
+    }
+    return out;
   }
 
   function BoxScoreSheet({ team, games, stats, setGame, setStats, addGame, say, onClose }) {
@@ -1271,7 +1276,7 @@
       const pitchers = d.rows.map((p) => ({ id: p.id, ip: p.ip, h: p.h, r: p.r, er: p.er, bb: p.bb, so: p.so, pitches: p.pitches || null, strikes: p.strikes || null }));
       const batting = (d.batting || []).map((b) => {
         const o = { id: C.matchPitcher(C.everyone(team, stats), show, b), pos: b.pos, ab: b.ab, r: b.r, h: b.h, rbi: b.rbi, bb: b.bb, so: b.so };
-        ["d2", "d3", "hr", "sb", "hbp"].forEach((k) => { if (b[k]) o[k] = b[k]; });
+        ["d2", "d3", "hr", "sb", "hbp", "sub"].forEach((k) => { if (b[k]) o[k] = b[k]; });
         return o;
       });
       const res = { us: d.us, them: d.them, home: d.home, pitchers, starter: pitchers[0] ? pitchers[0].id : null, box: { batting, linescore: d.linescore, weHome: d.weHome } };

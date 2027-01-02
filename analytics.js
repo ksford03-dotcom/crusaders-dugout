@@ -5,6 +5,7 @@
   "use strict";
   // innings that runs-allowed rates are quoted over (youth 6, high school 7)
   const PER = ((typeof globalThis !== "undefined" && globalThis.DM_TEAM) || {}).innings || 6;
+  const NINE = ((typeof globalThis !== "undefined" && globalThis.DM_TEAM) || {}).lineupSize || 0;
 
   const sum = (a, f) => a.reduce((t, x) => t + (f ? f(x) : x), 0);
   const mean = (a) => (a.length ? sum(a) / a.length : NaN);
@@ -108,13 +109,14 @@
   function hitterLines(games) {
     const by = {};
     const chron = [...games].sort((a, b) => String(a.date).localeCompare(String(b.date)));
-    chron.forEach((g, gi) => ((g.box && g.box.batting) || []).forEach((b, slot) => {
+    chron.forEach((g, gi) => { let spot = 0; ((g.box && g.box.batting) || []).forEach((b) => {
+      if (!b.sub && b.pos !== "CR") spot++;          // a sub bats in the spot of the player above him; a courtesy runner has none
       if (isGuest(b.id)) return;
       const h = (by[b.id] = by[b.id] || { id: b.id, g: 0, ab: 0, r: 0, h: 0, rbi: 0, bb: 0, hbp: 0, so: 0, d2: 0, d3: 0, hr: 0, sb: 0, slots: [], log: [] });
       h.g++; ["ab", "r", "h", "rbi", "bb", "hbp", "so", "d2", "d3", "hr", "sb"].forEach((k) => { h[k] += b[k] || 0; });
-      h.slots.push(slot + 1);
+      if (b.pos !== "CR" && !(NINE && spot > NINE)) h.slots.push(spot);   // below the ninth spot: a pitcher who didn't bat, or a late sub
       h.log.push({ date: g.date, opp: g.opp, res: result(g), ab: b.ab, h: b.h, bb: (b.bb || 0) + (b.hbp || 0), so: b.so, sb: b.sb || 0, xbh: (b.d2 || 0) + (b.d3 || 0) + (b.hr || 0), r: b.r, rbi: b.rbi });
-    }));
+    }); });
     const list = Object.values(by).map((h) => {
       const pa = h.ab + h.bb + h.hbp, s1 = h.h - h.d2 - h.d3 - h.hr, tb = s1 + 2 * h.d2 + 3 * h.d3 + 4 * h.hr;
       const lw = (LW.bb * (h.bb + h.hbp) + LW.s1 * s1 + LW.s2 * h.d2 + LW.s3 * h.d3 + LW.hr * h.hr + LW.sb * h.sb);
@@ -123,7 +125,7 @@
         iso: h.ab ? (tb - h.h) / h.ab : 0, kPct: pa ? h.so / pa : 0, bbPct: pa ? (h.bb + h.hbp) / pa : 0,
         cPct: h.ab ? (h.ab - h.so) / h.ab : 0, sbRate: (s1 + h.bb + h.hbp) ? h.sb / (s1 + h.bb + h.hbp) : 0,
         lwPA: pa ? lw / pa : 0, slot: mean(h.slots) };
-    });
+    }).filter((h) => h.pa > 0);                      // runners who never batted aren't hitters
     // Run Value+: linear-weight value per PA vs the team, 100 = average; regressed toward 100 by sample size
     const tPA = sum(list, (x) => x.pa), tLW = sum(list, (x) => x.lwPA * x.pa), lg = tPA ? tLW / tPA : 1;
     list.forEach((x) => {
@@ -297,7 +299,7 @@
       st(m.kPct != null && zk <= -0.7, -zk, "Tough to strike out", `Strikes out in only ${P0(m.kPct)} of trips.`);
       st(m.iso != null && z("iso") >= 0.7, z("iso"), "Hits for power", `${m.xbh} extra-base hits, ISO ${fmt3(m.iso)}.`);
       st(m.bbPct != null && z("bbPct") >= 0.7, z("bbPct"), "Draws walks", `Walks or gets hit in ${P0(m.bbPct)} of trips.`);
-      st(m.pspa != null && z("pspa") >= 0.8 && zk < 0.6, z("pspa"), "Works the count", `Sees ${m.pspa.toFixed(1)} pitches per trip.`);
+      st(m.pspa != null && z("pspa") >= 0.8 && zk < 0.6, z("pspa"), "Works the count", `Sees ${(m.pspa || 0).toFixed(1)} pitches per trip.`);
       st(m.qab != null && z("qab") >= 0.8, z("qab"), "Quality at-bats", `${P0(m.qab)} quality at-bats.`);
       st(m.sbRate != null && z("sbRate") >= 0.7 && m.caught <= 1, z("sbRate"), "Pressure on the bases", `${m.sb} steals${m.caught ? `, caught ${m.caught}` : ", never caught"}.`);
       st(m.risp != null && m.avg != null && m.risp - m.avg >= 0.08 && m.risp >= 0.4, (m.risp - m.avg) * 6, "Clutch with runners on", `Hits ${fmt3(m.risp)} with runners in scoring position.`);

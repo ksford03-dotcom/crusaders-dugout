@@ -840,6 +840,9 @@
     const lines = [];
     // GameChanger PDFs carry stray single lowercase letters drawn over names; drop them
     words = words.filter((w) => w.t && w.t.trim() && !/^[a-z]$/.test(w.t.trim()));
+    // the page footer isn't part of the last note above it
+    const foot = new Set(words.filter((w) => w.t === "Scorekeeping.").map((w) => Math.round(w.y)));
+    words = words.filter((w) => !(/^(Scorekeeping\.|Stats\.|Live|Game|Updates\.)$/.test(w.t) && foot.has(Math.round(w.y))));
     [...words].sort((a, b) => a.y - b.y || a.x0 - b.x0).forEach((w) => {
       const L = lines.find((l) => Math.abs(l.y - w.y) < 3);
       if (L) L.w.push(w); else lines.push({ y: w.y, w: [w] });
@@ -857,6 +860,7 @@
     });
     lines.forEach((l) => l.w.sort((a, b) => a.x0 - b.x0));
     const text = (ws) => ws.map((w) => w.t).join(" ").replace(/\s+/g, " ").trim();
+    const whole = (n) => n.replace(/\s*(…|\.\.\.)\s*/g, " ").trim();   // "C Cornst …": the dots only mean the name was cut short
     let title = null, date = null, dateY = null;
     for (const l of lines) {
       const t = text(l.w);
@@ -901,7 +905,7 @@
         if (!t) return;
         if (/^Totals\b/i.test(t)) { done[side] = true; return; }
         const m = t.match(row);
-        if (m) sides[side].pitchers.push({ name: m[1].trim(), num: m[2] || null, ip: m[3], h: +m[4], r: +m[5], er: +m[6], bb: +m[7], so: +m[8] });
+        if (m) sides[side].pitchers.push({ name: whole(m[1]), num: m[2] || null, ip: m[3], h: +m[4], r: +m[5], er: +m[6], bb: +m[7], so: +m[8] });
       });
     }
     // ---- batting ----
@@ -920,22 +924,31 @@
             const t = text(lines[i].w.filter((w) => (side === "left" ? w.x0 < bsplit : w.x0 >= bsplit)));
             if (!t) return;
             if (st[side] === 0) {
+              const x0 = lines[i].w.filter((w) => (side === "left" ? w.x0 < bsplit : w.x0 >= bsplit))[0].x0;
               if (/^Totals\b/i.test(t)) { st[side] = 1; return; }
               const m = t.match(brow);
-              if (m) sides[side].batting.push({ name: m[1].trim(), num: m[2] || null, pos: (m[3] || "").trim(), ab: +m[4], r: +m[5], h: +m[6], rbi: +m[7], bb: +m[8], so: +m[9] });
+              const cr = m && /^CR:\s*/.test(m[1]);   // courtesy runner
+              if (m) sides[side].batting.push({ name: whole(m[1].replace(/^CR:\s*/, "")), num: m[2] || null, x0, pos: cr ? "CR" : (m[3] || "").trim(), ab: +m[4], r: +m[5], h: +m[6], rbi: +m[7], bb: +m[8], so: +m[9] });
             } else sides[side].extras += (sides[side].extras ? " " : "") + t;
           });
         }
       }
     }
+    // substitutes are printed slightly indented under the player they came in for
+    ["left", "right"].forEach((side) => {
+      const B = sides[side].batting || [], edge = Math.min(...B.map((b) => b.x0));
+      B.forEach((b) => { if (b.x0 - edge > 2 && b.pos !== "CR") b.sub = 1; delete b.x0; });
+    });
     // ---- pitch counts (P-S: Name pitches-strikes, BF: Name n) ----
-    const pe = { left: "", right: "" };
-    let after = false;
+    // each side's notes start under its own Totals row, and may open with the winning or losing pitcher
+    const pe = { left: "", right: "" }, tot = { left: false, right: false };
     for (let i = hIdx + 1; i < lines.length; i++) {
-      const all = text(lines[i].w);
-      if (/^P-S\b/.test(all)) after = true;
-      if (!after) continue;
-      ["left", "right"].forEach((side) => { const t = text(lines[i].w.filter((w) => (side === "left" ? w.x0 < split : w.x0 >= split))); if (t) pe[side] += " " + t; });
+      ["left", "right"].forEach((side) => {
+        const t = text(lines[i].w.filter((w) => (side === "left" ? w.x0 < split : w.x0 >= split)));
+        if (!t) return;
+        if (!tot[side] && /^Totals\b/i.test(t)) { tot[side] = true; return; }
+        if (tot[side] || /^(?:[WLS]|SV):\s|^P-S\b/.test(t)) { tot[side] = true; pe[side] += " " + t; }
+      });
     }
     ["left", "right"].forEach((side) => {
       const ex = parseExtras(pe[side]);
