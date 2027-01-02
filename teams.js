@@ -35,6 +35,7 @@
       pitchRules: "uil",                // Texas high school pitch counts (workload.js)
       lineupSize: 9,                    // nine bat; the rest of the list is the bench
       kinds: [["scrimmage", "Scrimmage"], ["nondistrict", "Non-District"], ["district", "District"], ["playoff", "Playoff"]],   // game types, in place of League / Tournament
+      noRecord: ["scrimmage"],          // these don't count in wins and losses; their stats and pitch counts still do
       springOnly: true,                 // one season a school year: no Fall
       fillByDepth: true,                // fill the field from the depth chart instead of sharing bench time
       run: { go2: 0.30, go3: 0.08, wp: 0.10, over: 0.06 },   // tuned to Spring 2026: 4.9 runs and 2.9 steals a game

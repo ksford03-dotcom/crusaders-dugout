@@ -1577,7 +1577,8 @@
     const all = C.allResults(games, stats);
     const list = all.filter((g) => inSeason(g.season) && (kind === "all" || g.kind === kind));
     const rec = { w: 0, l: 0, t: 0, rf: 0, ra: 0 };
-    list.forEach((g) => { rec.rf += g.us; rec.ra += g.them; if (g.us > g.them) rec.w++; else if (g.us < g.them) rec.l++; else rec.t++; });
+    const counts = C.counted(list, kind), skipped = list.length - counts.length;
+    counts.forEach((g) => { rec.rf += g.us; rec.ra += g.them; if (g.us > g.them) rec.w++; else if (g.us < g.them) rec.l++; else rec.t++; });
     const appShown = ordered.filter((gm) => inSeason(C.seasonOf(gm.date)) && (kind === "all" || C.kindOf(gm) === kind));
     const histShown = list.filter((g) => g.src === "hist");
     const finals = games.filter((x) => x.status === "final" && inSeason(C.seasonOf(x.date)));
@@ -1601,7 +1602,8 @@
       </div>` : null}
       <div className="rec">
         <div className="recbig">${rec.w}<span>–</span>${rec.l}${rec.t ? html`<span>–</span>${rec.t}` : null}</div>
-        <div className="recsub">${list.length} game${list.length === 1 ? "" : "s"} · RF ${rec.rf} · RA ${rec.ra}${list.length ? ` · ${(rec.rf - rec.ra) >= 0 ? "+" : ""}${rec.rf - rec.ra}` : ""}</div>
+        <div className="recsub">${counts.length} game${counts.length === 1 ? "" : "s"} · RF ${rec.rf} · RA ${rec.ra}${counts.length ? ` · ${(rec.rf - rec.ra) >= 0 ? "+" : ""}${rec.rf - rec.ra}` : ""}</div>
+        ${skipped ? html`<div className="recsub">${skipped} scrimmage${skipped === 1 ? "" : "s"} not counted</div>` : null}
       </div>
       ${appShown.length ? html`<div className="sec-t">Games</div>
       <div className="slist">

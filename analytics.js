@@ -198,7 +198,7 @@
       x.app++; if (i === 0) x.gs++;
       x.outs += o; x.h += p.h || 0; x.r += p.r || 0; x.er += p.er || 0; x.bb += p.bb || 0; x.so += p.so || 0;
       if (p.pitches) { x.pitches += p.pitches; x.strikes += p.strikes || 0; x.pk += o; }
-      if (i === 0) { if (g.us > g.them) x.w++; else if (g.us < g.them) x.l++; }
+      if (i === 0 && !g.exhibition) { if (g.us > g.them) x.w++; else if (g.us < g.them) x.l++; }
       if (p.pitches) apps.push({ id: p.id, date: g.date, opp: g.opp, outs: o, r: p.r || 0, bb: p.bb || 0, pitches: p.pitches, sPct: (p.strikes || 0) / p.pitches, rPerInn: o ? (p.r || 0) / (o / 3) : null });
     }));
     const list = Object.values(by).map((x) => {
@@ -376,20 +376,20 @@
   }
 
   /* ---------------- takeaways: the few things a coach should act on ---------------- */
-  function takeaways(games, nameOf, ratings, gone) {
+  function takeaways(games, nameOf, ratings, gone, forRecord) {   // forRecord: the games that count in wins and losses
     const here = (id) => !(gone && gone(id));   // advice is only for kids still on the team
-    const T = team(games), out = [];
+    const rec = forRecord || games, T = team(rec), out = [];
     if (games.length < 3) return out;
     const f1 = (x) => x.toFixed(1), pct = (x) => `${Math.round(x * 100)}%`;
     // 1. luck
-    if (Math.abs(T.luck) >= 1) {
+    if (rec.length >= 3 && Math.abs(T.luck) >= 1) {
       const pw = Math.round(T.pythW), pl = T.n - pw;
       out.push({ tag: "Record", tone: T.luck < 0 ? "bad" : "good",
         title: T.luck < 0 ? `Better than ${T.w}-${T.l}` : `Record is ahead of the runs`,
         text: `Outscoring teams ${T.rf}–${T.ra} usually produces about ${pw}-${pl}. ${T.oneRun.w + T.oneRun.l ? `One-run games: ${T.oneRun.w}-${T.oneRun.l}. ` : ""}${T.luck < 0 ? "Close games, not talent, are what's missing: late-inning pitching, defense and situational at-bats are where those wins are." : "Expect some regression; close games have broken your way."}` });
     }
     // 2. what separates W from L
-    const wl = winsVsLosses(games);
+    const wl = winsVsLosses(rec);
     if (wl.length) {
       const top = wl[0];
       const fmt = (v) => (top.fmt === "%" ? pct(v) : top.fmt === "0" ? Math.round(v) : f1(v));

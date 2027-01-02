@@ -389,6 +389,7 @@
     const labels = C.seasonLabels(games, stats);
     const all = C.allResults(games, stats);
     const list = all.filter((g) => (season === "all" || g.season === season) && (kind === "all" || g.kind === kind));
+    const rec = C.counted(list, kind), skipped = list.length - rec.length;
     const boxed = list.filter((g) => g.box && g.box.batting && g.box.batting.length);
     const seasonsShown = ((stats && stats.seasons) || []).filter((se) => season === "all" || se.label === season);
     const tc = (t) => String(t).replace(/\b(\w)(\w*)/g, (w, a, b) => (w.length <= 2 ? w.toUpperCase() : a + b.toLowerCase()));
@@ -402,7 +403,7 @@
       const advB = {}, advP = {};
       H.list.forEach((h) => { advB[h.id] = C.sumBatting(seasonsShown.map((se) => (se.show || {})[h.id])); });
       P.list.forEach((x) => { advP[x.id] = C.sumPitching(seasonsShown.map((se) => (se.pitch || {})[x.id])); });
-      return { T: A.team(list), take: A.takeaways(list, nameOf, R, gone), wl: A.winsVsLosses(boxed), inn: A.byInning(boxed),
+      return { T: A.team(rec), take: A.takeaways(list, nameOf, R, gone, rec), wl: A.winsVsLosses(boxed.filter((g) => rec.includes(g))), inn: A.byInning(boxed),
         H, P, D: A.hitterDevelopment(H, advB), PD: A.pitcherDevelopment(P, advP) };
     }, [JSON.stringify(list.map((g) => [g.date, g.us, g.them, g.kind, !!g.box])), JSON.stringify(R), JSON.stringify([team.roster, team.former])]); // eslint-disable-line
     const scope = (season === "all" ? "All seasons" : season) + (kind === "all" ? "" : " · " + C.kindLabel(kind));
@@ -417,6 +418,7 @@
       </div>
       ${!list.length ? html`<div className="panel" style=${{ marginTop: 12 }}><b>No games yet for ${scope}.</b><div className="dim small" style=${{ marginTop: 4 }}>Insights fill in as games are marked final. Import each game's box score (Stats tab → 📄 Box score) for hitting, pitching and inning detail.</div></div>` : html`
         <${Kpis} T=${data.T} />
+        ${skipped ? html`<div className="dim small" style=${{ margin: "6px 2px 0" }}>${skipped} scrimmage${skipped === 1 ? " isn't" : "s aren't"} counted in the record. Player stats below include ${skipped === 1 ? "it" : "them"}.</div>` : null}
         <${Section} title="What the data says" sub=${`${scope} · ${list.length} games${boxed.length < list.length ? `, ${boxed.length} with box scores` : ""}`}><${Takeaways} items=${data.take} /><//>
         <${Section} title="Game by game" sub="Margin of each game, oldest to newest"><${GameFlow} games=${list} onOpen=${(g) => ctx.setSheet({ game: g })} /><//>
         ${data.wl.length ? html`<${Section} title="What wins games" sub="Per-game averages, ranked by how much they differ between wins and losses"><${WinsLosses} rows=${data.wl} /><//>` : null}
@@ -428,7 +430,7 @@
         ${data.P.list.length ? html`<${Section} title="Pitching" sub="Tap a pitcher for his card; pick one to filter the chart"><${Pitching} P=${data.P} nameOf=${nameTag} seasonsShown=${seasonsShown} PD=${data.PD} onReport=${setReport} /><//>` : null}
         ${data.H.list.length ? html`<${Section} title="Player report cards" sub="Hitting and pitching in one page per kid: strengths, spring focus, and how. Share as an image or PDF."><${ReportPicker} ids=${team.roster.map((p) => p.id).filter((id) => data.D[id] || data.PD[id])} nameOf=${nameOf} onPick=${setReport} /><//>` : null}
         ${report ? html`<${ReportCard} key=${report} Sheet=${Sheet} id=${report} nameOf=${nameOf} team=${team} H=${data.H} D=${data.D} P=${data.P} PD=${data.PD} seasonsShown=${seasonsShown} scope=${seasonsShown.length ? seasonsShown.map((x) => x.label).join(" + ") : scope} games=${list} onClose=${() => setReport(null)} />` : null}
-        ${Splits ? html`<section className="ins-sec ins-splits"><${Splits} ...${ctx} list=${list} scope=${scope} nameFmt=${nameTag} /></section>` : null}
+        ${Splits ? html`<section className="ins-sec ins-splits"><${Splits} ...${ctx} list=${rec} scope=${scope} nameFmt=${nameTag} /></section>` : null}
         <details className="ins-how"><summary>How these numbers work</summary>
           <p><b>Expected record</b> uses the run-differential (Pythagorean) formula: teams that outscore opponents by this much usually win this share of games. A gap means close-game luck or close-game execution.</p>
           <p><b>Run value+</b> weights each outcome by the runs it's typically worth (walk .69, single .89, double 1.27, triple 1.62, HR 2.10, steal .20), per plate appearance, vs the team. 100 = team average. Small samples are pulled toward 100 (30 plate appearances of "average" are mixed in).</p>

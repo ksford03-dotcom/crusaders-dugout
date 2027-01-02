@@ -145,7 +145,10 @@
 
   function normalizeGame(g) {
     if (!g || !g.id) return null;
-    return makeGame({ ...g, plan: g.plan || {}, out: g.out || {}, battingOrder: g.battingOrder || [] });
+    const out = makeGame({ ...g, plan: g.plan || {}, out: g.out || {}, battingOrder: g.battingOrder || [] });
+    // an imported box score lives on the game: keep it when the game is read back, or the next edit would erase it
+    ["starter", "pitchers", "box"].forEach((k) => { if (g[k] != null) out[k] = g[k]; });
+    return out;
   }
 
   /* ------------------------------------------------------------ */
@@ -735,7 +738,7 @@
   // a game from this app → insights shape; the starter is whoever plays P in the 1st inning
   function gameForInsights(g) {
     if (g.pitchers && g.pitchers.length) {   // from an imported box score: the real lines
-      return { date: g.date, opp: g.opponent, home: g.home == null ? null : !!g.home, us: g.us, them: g.them, starter: g.starter || g.pitchers[0].id, pitchers: g.pitchers };
+      return { date: g.date, opp: g.opponent, home: g.home == null ? null : !!g.home, us: g.us, them: g.them, starter: g.starter || g.pitchers[0].id, pitchers: g.pitchers, ...(g.box ? { box: g.box } : {}) };
     }
     const plan = g.plan || {};
     const starter = Object.keys(plan).find((id) => (plan[id] || [])[0] === "P") || g.starter || null;
@@ -767,8 +770,11 @@
     ((stats && stats.seasons) || []).forEach((se) => (se.games || []).forEach((g, i) => {
       out.push({ ...g, season: se.label || seasonOf(g.date), kind: OWN_KINDS ? kindOf(g) : g.kind || "league", src: "hist", ref: se.id, idx: i });
     }));
+    if (TEAM.noRecord) out.forEach((g) => { if (TEAM.noRecord.includes(g.kind)) g.exhibition = true; });
     return out.sort((a, b) => String(a.date).localeCompare(String(b.date)));
   }
+  // the games that count in the record. Looking at scrimmages alone still shows how they went.
+  const counted = (list, kind) => (kind && (TEAM.noRecord || []).includes(kind) ? list : list.filter((g) => !g.exhibition));
   function seasonLabels(games, stats) {
     const set = new Set();
     allResults(games, stats).forEach((g) => g.season && set.add(g.season));
@@ -1064,7 +1070,7 @@
   };
 
   const api = {
-    KINDS, OWN_KINDS, kindLabel, kindFromTitle, INNINGS, PER, LINEUP, firstName, BENCH, INFIELD, OUTFIELD, POSITIONS, OUT_REASONS, DEFAULT_NAMES,
+    counted, KINDS, OWN_KINDS, kindLabel, kindFromTitle, INNINGS, PER, LINEUP, firstName, BENCH, INFIELD, OUTFIELD, POSITIONS, OUT_REASONS, DEFAULT_NAMES,
     uid, todayISO, addDays, pretty, posKind,
     makeGame, makeTeam, defaultDepth, normalizeTeam, normalizeGame,
     canPlay, depthRank, isOut, available, posOf, benchIn, nameOf,
