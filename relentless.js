@@ -1,5 +1,5 @@
-/* Dugout Manager — the Relentless Chart: plus and minus points for effort and execution.
-   Logic first (window.CRU_REL, also used by tests), then the Chart tab.
+/* Dugout Manager — Relentless Scoring (the coach's Relentless Chart): plus and minus points for effort and execution.
+   Logic first (window.CRU_REL, also used by tests), then its tab and its parts of Stats and Insights.
    Stored in team_docs: one "rel/g-<game id>" document per game, and "rel/a-<season>" for a season
    brought over from the coach's spreadsheet (read only here). */
 (function (root) {
@@ -70,7 +70,7 @@
   }
   // view: all | last5 | last10 | a game type. Scrimmages only count when they're what you asked for.
   function pick(list, season, view) {
-    const S = list.filter((e) => e.season === season);
+    const S = season === "all" ? list : list.filter((e) => e.season === season);
     if (view === "scrimmage") return S.filter((e) => e.kind === "scrimmage");
     const real = S.filter((e) => e.kind !== "scrimmage");
     if (view === "last5") return real.slice(-5);
@@ -86,13 +86,45 @@
     L.forEach((t) => { t.rank = 1 + L.filter((x) => x.net > t.net).length; });
     return L;
   }
-  const api = { CATS, ALL, BY, AUTO, fromBox, canHand, counts, points, setCount, events, pick, totals };
+  /* what the scoring says about winning. Only finished games scored in full count: a game with just a box score,
+     or just a coach's taps, would look better or worse than it was. */
+  const whole = (e) => e.old || (!e.boxOnly && (e.boxed || e.byHand));
+  const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
+  const sd = (a) => { const m = mean(a); return Math.sqrt(a.reduce((t, x) => t + (x - m) ** 2, 0) / Math.max(1, a.length - 1)); };
+  function insight(list) {
+    const G = list.filter((e) => whole(e) && e.us != null && e.them != null).map((e) => {
+      const cat = {}; let box = 0, coach = 0;
+      Object.values(e.rows).forEach((r) => Object.keys(r).forEach((k) => { const c = BY[k]; if (!c) return; cat[k] = (cat[k] || 0) + r[k]; if (c.auto) box += r[k] * c.pts * c.sign; else coach += r[k] * c.pts * c.sign; }));
+      return { cat, box, coach, net: box + coach, res: e.us > e.them ? "W" : e.us < e.them ? "L" : "T" };
+    });
+    const W = G.filter((g) => g.res === "W"), L = G.filter((g) => g.res === "L"), avg = (A, k) => mean(A.map((g) => g[k]));
+    const rec = (A) => { const n = (r) => A.filter((g) => g.res === r).length; return { w: n("W"), l: n("L"), t: n("T") }; };
+    // split the games at the middle score
+    const nets = G.map((g) => g.net).sort((a, b) => b - a), line = nets.length >= 6 ? nets[Math.ceil(nets.length / 2) - 1] : null;
+    const halves = line == null ? null : { line, high: rec(G.filter((g) => g.net >= line)), low: rec(G.filter((g) => g.net < line)) };
+    const cats = W.length < 2 || L.length < 2 ? [] : ALL.map((c) => {
+      const a = W.map((g) => g.cat[c.key] || 0), b = L.map((g) => g.cat[c.key] || 0);
+      if (G.reduce((t, g) => t + (g.cat[c.key] || 0), 0) < 10) return null;    // too rare to say anything
+      const pooled = Math.sqrt(((a.length - 1) * sd(a) ** 2 + (b.length - 1) * sd(b) ** 2) / (a.length + b.length - 2)) || 1;
+      return { key: c.key, label: c.label, fmt: "1", win: mean(a), loss: mean(b), d: (mean(a) - mean(b)) / pooled };
+    }).filter(Boolean).sort((x, y) => Math.abs(y.d) - Math.abs(x.d));
+    return { n: G.length, left: list.length - G.length, W: { n: W.length, net: avg(W, "net"), coach: avg(W, "coach") }, L: { n: L.length, net: avg(L, "net"), coach: avg(L, "coach") }, halves, cats };
+  }
+  // each player's last five scored games against everything before them
+  function form(list) {
+    const by = {};
+    list.forEach((e) => Object.keys(e.rows).forEach((id) => (by[id] = by[id] || []).push(points(e.rows[id]).net)));
+    return Object.keys(by).filter((id) => by[id].length >= 10).map((id) => { const a = by[id], now = mean(a.slice(-5)), before = mean(a.slice(0, -5)); return { id, now, before, d: now - before }; }).sort((a, b) => b.d - a.d);
+  }
+  // where a row's points come from and go: biggest first
+  const sources = (row, sign) => ALL.filter((c) => c.sign === sign && row[c.key]).map((c) => ({ ...c, n: row[c.key], p: row[c.key] * c.pts })).sort((a, b) => b.p - a.p);
+  const api = { insight, form, sources, CATS, ALL, BY, AUTO, fromBox, canHand, counts, points, setCount, events, pick, totals };
   root.CRU_REL = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof React === "undefined" || typeof htm === "undefined") return;
 
   /* ============================================================ */
-  /*  The Chart tab                                                */
+  /*  The Relentless Scoring tab                                   */
   /* ============================================================ */
   const { useState, useMemo } = React;
   const html = htm.bind(React.createElement), C = root.CRU;
@@ -120,7 +152,7 @@
     return html`<div>
       <div className="row" style=${{ gap: 4, flexWrap: "wrap" }}>${[...new Set([...seasons, now])].map((s) => html`<button key=${s} className=${"chip sm" + (s === season ? " on" : "")} onClick=${() => setSeason(s)}>${s}</button>`)}</div>
       <div className="row" style=${{ gap: 4, marginTop: 6, flexWrap: "wrap" }}>${views.map(([v, l]) => html`<button key=${v} className=${"chip sm" + (v === view ? " on" : "")} onClick=${() => setView(v)}>${l}</button>`)}</div>
-      ${!list.length ? html`<div className="panel" style=${{ marginTop: 12 }}><b>Nothing charted here yet.</b><div className="dim small" style=${{ marginTop: 4 }}>Tap <b>Score a game</b> to start one.</div></div>` : html`
+      ${!list.length ? html`<div className="panel" style=${{ marginTop: 12 }}><b>Nothing scored here yet.</b><div className="dim small" style=${{ marginTop: 4 }}>Tap <b>Score a game</b> to start one.</div></div>` : html`
       <div className="dim small" style=${{ margin: "9px 2px 6px", lineHeight: 1.4 }}>${list.length} game${list.length === 1 ? "" : "s"}.${view !== "scrimmage" && scrim ? ` ${scrim} scrimmage${scrim === 1 ? "" : "s"} tracked but not counted.` : ""}${view === "district" ? skipped.map((e) => ` The ${C.pretty(e.date)} ${e.label} game is left out, as on the coach's sheet.`).join("") : ""}</div>
       <table className="stbl reltbl"><thead><tr><th style=${{ textAlign: "left" }}>#</th><th style=${{ textAlign: "left" }}>Player</th><th>Plus</th><th>Minus</th><th>Plus %</th><th>Overall</th></tr></thead>
         <tbody>${T.map((t) => html`<tr key=${t.id} onClick=${() => setSheet({ relPlayer: t.id, relList: list.map((e) => e.id), relTitle: `${season}, ${views.find((x) => x[0] === view)[1].toLowerCase()}` })}>
@@ -162,6 +194,61 @@
     </div>`;
   }
 
+  /* ---------- on the Stats tab: every category for every player ---------- */
+  const scrimNote = (ev, season, kind) => { const n = kind === "scrimmage" ? 0 : pick(ev, season, "scrimmage").length; return n && kind === "all" ? ` ${n} scrimmage${n === 1 ? "" : "s"} not counted.` : ""; };
+  const scopeName = (season, kind) => (season === "all" ? "all seasons" : season) + (kind === "all" ? "" : ", " + C.kindLabel(kind).toLowerCase());
+  const f1 = (x) => (Object.is(Math.round(x * 10), -0) ? 0 : x).toFixed(1), s1 = (x) => (x > 0.049 ? "+" : "") + f1(x);
+  function StatsTable({ S, games, team, stats, setSheet, season, kind }) {
+    const ev = useMemo(() => events(C, S.rel, games), [S.rel, games]);
+    const [per, setPer] = useState(false), [sort, setSort] = useState({ k: "net", dir: -1 });
+    const list = pick(ev, season, kind), T = totals(list);
+    const head = html`<div className="sec-t row" style=${{ justifyContent: "space-between" }}><span>Relentless Scoring</span><span className="dim small">${season === "all" ? "All seasons" : season}</span></div>`;
+    if (!T.length) return html`<div>${head}<div className="dim small">Nothing scored for ${scopeName(season, kind)} yet.</div></div>`;
+    const cols = [1, -1].flatMap((sg) => ALL.filter((c) => c.sign === sg && T.some((t) => t.row[c.key])));
+    const val = (t, k) => (k === "share" ? (t.share == null ? -1 : t.share) : k === "games" ? t.games : (BY[k] ? t.row[k] || 0 : t[k]) / (per ? t.games : 1));
+    const rows = [...T].sort((a, b) => (val(a, sort.k) - val(b, sort.k)) * sort.dir || a.rank - b.rank);
+    const team1 = T.reduce((a, t) => { a.pos += t.pos; a.neg += t.neg; a.net += t.net; Object.keys(t.row).forEach((k) => { a.row[k] = (a.row[k] || 0) + t.row[k]; }); return a; }, { row: {}, pos: 0, neg: 0, net: 0, games: list.length });
+    team1.share = team1.pos + team1.neg ? team1.pos / (team1.pos + team1.neg) : null;
+    const show = (t, k) => { const v = val(t, k); return k === "share" ? (t.share == null ? "–" : Math.round(t.share * 100) + "%") : k === "games" ? v : k === "net" ? html`<b className=${tone(v)}>${per ? s1(v) : sgn(v)}</b>` : per ? f1(v) : v; };
+    const H = (k, l, full, cls) => html`<th key=${k} title=${full || l} className=${(sort.k === k ? "on " : "") + (cls || "")} onClick=${() => setSort((o) => ({ k, dir: o.k === k ? -o.dir : -1 }))}>${l}${sort.k === k ? (sort.dir < 0 ? "▾" : "▴") : ""}</th>`;
+    const base = [["net", "Overall"], ["pos", "Plus"], ["neg", "Minus"], ["share", "Plus %"], ["games", "Games"]];
+    const title = scopeName(season, kind);
+    return html`<div>${head}
+      <div className="row" style=${{ gap: 4, marginBottom: 6 }}><button className=${"chip sm" + (per ? "" : " on")} onClick=${() => setPer(false)}>Totals</button><button className=${"chip sm" + (per ? " on" : "")} onClick=${() => setPer(true)}>Per game</button></div>
+      <div className="stwrap"><table className="stbl relall"><thead><tr><th className="stick">Player</th>${base.map(([k, l]) => H(k, l))}${cols.map((c) => H(c.key, c.label, c.full, c.sign > 0 ? "plus" : "minus"))}</tr></thead>
+        <tbody>${rows.map((t) => html`<tr key=${t.id} onClick=${() => setSheet({ relPlayer: t.id, relList: list.map((e) => e.id), relTitle: title })}><td className="stick">${C.playerName(team, stats, t.id)}${C.hasLeft(team, t.id) ? html` <span className="dim">(left)</span>` : null}</td>${[...base.map((b) => b[0]), ...cols.map((c) => c.key)].map((k) => html`<td key=${k}>${show(t, k)}</td>`)}</tr>`)}
+          <tr className="tot"><td className="stick">Team</td>${[...base.map((b) => b[0]), ...cols.map((c) => c.key)].map((k) => html`<td key=${k}>${show(team1, k)}</td>`)}</tr></tbody></table></div>
+      <div className="dim small" style=${{ marginTop: 4 }}>${list.length} game${list.length === 1 ? "" : "s"}.${scrimNote(ev, season, kind)} Category columns are counts; a big hit is worth 2 points. Green headings add points, red ones take them away. Tap a column to sort, a player for his games. Games counts only those where he has a mark.</div>
+    </div>`;
+  }
+
+  /* ---------- on the Insights tab ---------- */
+  function InsightsBlock({ S, games, setSheet, season, kind, nameOf, gone, WinsLosses }) {
+    const ev = useMemo(() => events(C, S.rel, games), [S.rel, games]);
+    const list = pick(ev, season, kind), T = totals(list);
+    if (!T.length) return html`<div className="dim small">Nothing scored for ${scopeName(season, kind)} yet.</div>`;
+    const I = insight(list), F = form(list).filter((x) => !gone(x.id)), up = F.filter((x) => x.d >= 1).slice(0, 3), down = F.filter((x) => x.d <= -1).slice(-3).reverse();
+    const all = T.reduce((a, t) => { Object.keys(t.row).forEach((k) => { a[k] = (a[k] || 0) + t.row[k]; }); return a; }, {}), n = list.length;
+    const r = (x) => `${x.w}-${x.l}${x.t ? "-" + x.t : ""}`, r0 = (x) => (x == null ? "–" : sgn(Math.round(x) || 0));
+    const open = (id) => setSheet({ relPlayer: id, relList: list.map((e) => e.id), relTitle: scopeName(season, kind) });
+    const tiles = [["In wins", r0(I.W.net), "team points a game"], ["In losses", r0(I.L.net), "team points a game"], ...(I.halves ? [[`${sgn(I.halves.line)} or better`, r(I.halves.high), "record"], [`Below ${sgn(I.halves.line)}`, r(I.halves.low), "record"]] : [])];
+    const side = (sg, title) => html`<div><div className="relgrp">${title}</div>${sources(all, sg).slice(0, 5).map((c) => html`<div key=${c.key} className="relline" style=${{ marginBottom: 4 }}><span>${c.label}</span><b className=${sg > 0 ? "wtxt" : "ltxt"}>${sg > 0 ? "+" : "−"}${f1(c.p / n)}</b></div>`)}</div>`;
+    const mover = (x) => html`<button key=${x.id} className="relgame" onClick=${() => open(x.id)}><b className="grow">${nameOf(x.id)}</b><span className="small dim">was ${s1(x.before)}</span><b className=${x.d > 0 ? "wtxt" : "ltxt"} style=${{ minWidth: 40, textAlign: "right" }}>${s1(x.now)}</b></button>`;
+    return html`<div>
+      ${I.n ? html`<div className="ins-kpis">${tiles.map(([k, v, s]) => html`<div key=${k} className="ins-kpi"><span>${k}</span><b>${v}</b><small>${s}</small></div>`)}</div>` : null}
+      ${I.W.n && I.L.n ? html`<div className="dim small" style=${{ marginTop: 6, lineHeight: 1.4 }}>Hits, runs and RBI earn points, so wins will always score higher. Counting only what the coaches mark by hand, the team averages ${s1(I.W.coach)} in wins and ${s1(I.L.coach)} in losses.</div>` : null}
+      ${I.left ? html`<div className="dim small" style=${{ marginTop: 4 }}>${I.left} game${I.left === 1 ? "" : "s"} left out of the win and loss numbers: no final score, or not fully scored yet.</div>` : null}
+      ${I.cats.length ? html`<div className="ins-sub" style=${{ marginTop: 12 }}>What changes between wins and losses</div><${WinsLosses} rows=${I.cats} />` : null}
+      <div className="ins-sub" style=${{ marginTop: 12 }}>Where the points come and go, per game</div>
+      <div className="relcols">${side(1, "Adds the most")}${side(-1, "Costs the most")}</div>
+      ${up.length || down.length ? html`<div className="ins-sub" style=${{ marginTop: 12 }}>Last 5 games vs before, points a game</div>
+        ${up.length ? html`<div className="relgrp">Heating up</div>${up.map(mover)}` : null}${down.length ? html`<div className="relgrp">Cooling off</div>${down.map(mover)}` : null}` : null}
+      <div className="ins-sub" style=${{ marginTop: 12 }}>Player by player</div>
+      ${T.filter((t) => !gone(t.id)).map((t) => { const a = sources(t.row, 1)[0], b = sources(t.row, -1)[0]; return html`<button key=${t.id} className="relgame" onClick=${() => open(t.id)}><span className="grow"><b>${nameOf(t.id)}</b><small>${a ? html`<span className="wtxt">▲ ${a.label} ${a.p}</span>` : null}${a && b ? " · " : ""}${b ? html`<span className="ltxt">▼ ${b.label} ${b.p}</span>` : null}</small></span><span className="small dim">${s1(t.net / t.games)} a game</span><b className=${tone(t.net)} style=${{ minWidth: 40, textAlign: "right" }}>${sgn(t.net)}</b></button>`; })}
+      <div className="dim small" style=${{ marginTop: 6 }}>▲ his biggest source of points, ▼ where he gives back the most. Tap a player for the rest.${scrimNote(ev, season, kind)}</div>
+    </div>`;
+  }
+
   // one player: where his points come from, then each game
   function PlayerSheet({ sheet, ev, nm, full, Sheet, setSheet, onClose }) {
     const list = ev.filter((e) => sheet.relList.includes(e.id)), t = totals(list).find((x) => x.id === sheet.relPlayer) || { row: {}, pos: 0, neg: 0, net: 0 };
@@ -187,5 +274,5 @@
     const full = (id) => C.playerName(ctx.team, ctx.stats, id), p = { ...ctx, ev, full, nm: (id) => C.firstName(full(id)) };
     return ctx.sheet.relPlayer ? html`<${PlayerSheet} ...${p} />` : html`<${GameSheet} ...${p} />`;
   }
-  Object.assign(api, { ChartTab, Sheets });
+  Object.assign(api, { ChartTab, Sheets, StatsTable, InsightsBlock });
 })(typeof globalThis !== "undefined" ? globalThis : this);

@@ -422,6 +422,7 @@
         <${Section} title="What the data says" sub=${`${scope} · ${list.length} games${boxed.length < list.length ? `, ${boxed.length} with box scores` : ""}`}><${Takeaways} items=${data.take} /><//>
         <${Section} title="Game by game" sub="Margin of each game, oldest to newest"><${GameFlow} games=${list} onOpen=${(g) => ctx.setSheet({ game: g })} /><//>
         ${data.wl.length ? html`<${Section} title="What wins games" sub="Per-game averages, ranked by how much they differ between wins and losses"><${WinsLosses} rows=${data.wl} /><//>` : null}
+        ${window.DM_TEAM.relentless ? html`<${Section} title="Relentless Scoring" sub="How the scoring lines up with winning, and where points come and go"><${window.CRU_REL.InsightsBlock} ...${ctx} season=${season} kind=${kind} nameOf=${nameOf} gone=${gone} WinsLosses=${WinsLosses} /><//>` : null}
         ${data.inn.length ? html`<${Section} title="Inning by inning" sub="Where runs are scored and allowed"><${Innings} rows=${data.inn} /><//>` : null}
         ${data.H.list.length ? html`<${Section} title="Hitters" sub="Tap a kid for his card: strengths, what to work on, and how"><${Hitters} H=${data.H} nameOf=${nameTag} seasonsShown=${seasonsShown} D=${data.D} onReport=${setReport} /><//>` : null}
         ${data.H.list.length ? html`<${Section} title="Player trends" sub="How each kid is moving through the season"><${window.CRU_EXTRAS.Trends} games=${list} nameOf=${nameOf} gone=${gone} /><//>` : null}

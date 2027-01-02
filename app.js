@@ -581,8 +581,8 @@
   }
 
   function TabBar({ tab, setTab }) {
-    const tabs = [["game", "Dugout"], ["plan", "Plan"], ["bat", "Batting"], ["depth", "Depth"], ["arms", "Arms"], ...(TEAM.relentless ? [["rel", "Chart"]] : []), ["sched", "Schedule"], ["season", "Stats"], ["insights", "Insights"]];
-    return html`<nav className=${"tabs" + (tabs.length > 8 ? " nine" : "")}>${tabs.map(([k, l]) => html`<button key=${k} className=${"tab" + (tab === k ? " on" : "")} onClick=${() => setTab(k)}>${l}</button>`)}</nav>`;
+    const tabs = [["game", "Dugout"], ["plan", "Plan"], ["bat", "Batting"], ["depth", "Depth"], ["arms", "Arms"], ["sched", "Schedule"], ...(TEAM.relentless ? [["rel", "Relentless Scoring"]] : []), ["season", "Stats"], ["insights", "Insights"]];
+    return html`<nav className=${"tabs" + (tabs.length > 8 ? " nine" : "")}>${tabs.map(([k, l]) => html`<button key=${k} className=${"tab" + (tab === k ? " on" : "") + (k === "rel" ? " two" : "")} onClick=${() => setTab(k)}>${l}</button>`)}</nav>`;
   }
 
   /* ============================================================ */
@@ -1733,6 +1733,7 @@
         </div>`)}
       </div>` : null}
       <${PlayerStats} ...${ctx} season=${season} />
+      ${TEAM.relentless ? html`<${window.CRU_REL.StatsTable} ...${ctx} season=${season} kind=${kind} />` : null}
       <div className="dim small" style=${{ textAlign: "center", margin: "16px 0 4px", opacity: .6 }}>App version ${window.CRU_VERSION || "?"}</div>
       <div className="sec-t">Sit totals <span className="dim small">(${season === "all" ? "all" : season} final games in the app)</span></div>
       <div className="slist">
