@@ -56,12 +56,11 @@
 
   /* ---------- quality at-bats: the coach's own count, kept apart from the points ----------
      In a player's row: "q" = quality at-bats; "pa" = a correction to the box score's plate appearances;
-     "h:pa" = plate appearances counted by hand before there was a box score. The box score can't see
-     sacrifices, so the higher of the two is used. A past season keeps them as { player: [qab, pa] }. */
+     "h:pa" = plate appearances counted by hand before there was a box score; the higher of the two is used. A past season keeps them as { player: [qab, pa] }. */
   const Q_KEYS = ["q", "pa", "h:pa"];
   function boxPA(g, pid) {
     if (!g || !g.box || !(g.box.batting || []).length) return null;
-    return g.box.batting.filter((b) => b.id === pid).reduce((t, b) => t + (b.ab || 0) + (b.bb || 0) + (b.hbp || 0), 0);
+    return g.box.batting.filter((b) => b.id === pid).reduce((t, b) => t + (b.ab || 0) + (b.bb || 0) + (b.hbp || 0) + (b.sac || 0) + (b.sf || 0), 0);
   }
   function qabLine(g, doc, pid) {
     const row = ((doc && doc.players) || {})[pid] || {}, q = row.q || 0, box = boxPA(g, pid), hand = row["h:pa"];
@@ -254,7 +253,7 @@
       <div className="relhd"><b style=${{ fontSize: 18 }}>${nm(p.id)}</b><span className="dim small grow">+${pt.pos} / −${pt.neg}</span>${last ? html`<button className="chip sm" onClick=${undo}>Undo</button>` : null}<b className=${tone(pt.net)} style=${{ fontSize: 22 }}>${sgn(pt.net)}</b></div>
       <div className="relgrp">Quality at-bats <span style=${{ textTransform: "none", letterSpacing: 0, fontWeight: 600 }}>· separate from the points</span></div>
       <div className="relcols">${qbtn("q", "QAB", "quality at-bat", ql.q, "plus")}${qbtn("pa", "Plate app.", "plate appearance", ql.pa || 0, "info")}</div>
-      <div className="dim small" style=${{ margin: "4px 2px 0" }}>${box ? "Plate appearances come from the box score. Add one for a sacrifice." : "Plate appearances fill in when you load the box score."}</div>
+      <div className="dim small" style=${{ margin: "4px 2px 0" }}>${box ? "Plate appearances come from the box score. Change them only if they're wrong." : "Plate appearances fill in when you load the box score."}</div>
       ${CATS.map((grp) => html`<div key=${grp.title}><div className="relgrp">${grp.title}</div><div className="relcols">${[1, -1].map((sg) => html`<div key=${sg} className="relcol">${grp.list.filter((c) => c.sign === sg && (!c.auto || box || hand)).map((c) => { const n = row[c.key] || 0; return html`<div key=${c.key} className=${"relbtn " + (sg > 0 ? "plus" : "minus") + (n ? " has" : "") + (c.auto && box ? " auto" : "")}>
           <button className="relmain" disabled=${!canEdit} aria-label=${"Add " + c.full} onClick=${() => bump(c.key, 1)}><span>${c.label}${fixed(c) ? html` <i>edited</i>` : null}</span>${n ? html`<b>${n}</b>` : html`<b className="zero">+</b>`}</button>
           ${n && canEdit ? html`<button className="relless" aria-label=${"Remove one " + c.full} onClick=${() => bump(c.key, -1)}>−</button>` : null}</div>`; })}</div>`)}</div></div>`)}`}

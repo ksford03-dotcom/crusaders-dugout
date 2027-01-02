@@ -892,6 +892,26 @@
     });
     return out;
   }
+  /* hitting and pitching lines added up from box scores, in the same shape as a GameChanger export, so a stats table
+     can show any group of games. A season export only comes as one total. */
+  function boxBatting(games, id) {
+    const t = {}; let gp = 0;
+    games.forEach((g) => ((g.box && g.box.batting) || []).filter((b) => b.id === id).forEach((b) => { gp++; ["ab", "r", "h", "rbi", "bb", "so", "d2", "d3", "hr", "sb", "hbp", "sac", "sf"].forEach((k) => { t[k] = (t[k] || 0) + (b[k] || 0); }); }));
+    if (!gp) return null;
+    const pa = t.ab + t.bb + t.hbp + t.sac + t.sf, xbh = t.d2 + t.d3 + t.hr, tb = t.h + t.d2 + 2 * t.d3 + 3 * t.hr;
+    const obp = (t.h + t.bb + t.hbp) / (t.ab + t.bb + t.hbp + t.sf), slg = tb / t.ab;
+    const o = { GP: gp, PA: pa, AB: t.ab, H: t.h, "1B": t.h - xbh, "2B": t.d2, "3B": t.d3, HR: t.hr, R: t.r, RBI: t.rbi, BB: t.bb, HBP: t.hbp, SO: t.so, SB: t.sb, XBH: xbh, TB: tb, SAC: t.sac };
+    Object.keys(o).forEach((k) => { o[k] = String(o[k]); });
+    return { ...o, AVG: f3(t.h / t.ab), OBP: f3(obp), SLG: f3(slg), OPS: f3(obp + slg), "C%": f2((t.ab - t.so) / t.ab * 100), "BB/K": f3(t.bb / t.so) };
+  }
+  function boxPitching(games, id) {
+    const t = { o: 0 }; let gp = 0, gs = 0;
+    games.forEach((g) => (g.pitchers || []).forEach((p, i) => { if (p.id !== id || p.r == null) return; gp++; if (i === 0) gs++; t.o += ipToOuts(p.ip); ["h", "r", "er", "bb", "so", "pitches", "strikes"].forEach((k) => { t[k] = (t[k] || 0) + (p[k] || 0); }); }));
+    if (!gp) return null;
+    const ip = t.o / 3, o = { GP: gp, GS: gs, IP: outsToIp(t.o), H: t.h, R: t.r, ER: t.er, BB: t.bb, SO: t.so, "#P": t.pitches };
+    Object.keys(o).forEach((k) => { o[k] = String(o[k]); });
+    return { ...o, ERA: f3(t.er * PER / ip), WHIP: f3((t.bb + t.h) / ip), "S%": f2(t.strikes / t.pitches * 100), "BB/INN": f3(t.bb / ip), "P/IP": (t.pitches / ip).toFixed(1) };
+  }
   const ipToOuts = (ip) => { const [w, f] = String(ip || "0").split("."); return n0(w) * 3 + n0(f); };
   const outsToIp = (o) => `${Math.floor(o / 3)}.${o % 3}`;
   const PIT_SUM = ["GP","GS","BF","#P","W","L","SV","H","R","ER","BB","SO","K-L","HBP","WP","BK","0BBINN","123INN","<13","LOO","1ST2OUT","SB","CS","PIK","LOB"];
@@ -1078,7 +1098,7 @@
   function battingLines(side) {
     const ex = parseExtras(side.extras || "");
     const n = (k, nm) => { const x = findExtra(ex[k], nm); return x ? (+x.v || 1) : 0; };
-    return (side.batting || []).map((b) => ({ ...b, d2: n("2B", b.name), d3: n("3B", b.name), hr: n("HR", b.name), sb: n("SB", b.name), cs: n("CS", b.name), hbp: n("HBP", b.name), tb: n("TB", b.name) }));
+    return (side.batting || []).map((b) => ({ ...b, d2: n("2B", b.name), d3: n("3B", b.name), hr: n("HR", b.name), sb: n("SB", b.name), cs: n("CS", b.name), hbp: n("HBP", b.name), tb: n("TB", b.name), ...(TEAM.statsByType ? { sac: n("SAC", b.name), sf: n("SF", b.name) } : {}) }));
   }
 
   // pdf.js gives text runs ({ str, x, w, y }); split them into words with x spread by character count
@@ -1171,7 +1191,7 @@
   };
 
   const api = {
-    errorIds, DH_ON: !!TEAM.dh, ownDH, dhEnds, isDH, spotOf, dropDH, setDH, lineupCheck, matchOrder, counted, KINDS, OWN_KINDS, kindLabel, kindFromTitle, INNINGS, PER, LINEUP, firstName, BENCH, INFIELD, OUTFIELD, POSITIONS, OUT_REASONS, DEFAULT_NAMES,
+    boxBatting, boxPitching, errorIds, DH_ON: !!TEAM.dh, ownDH, dhEnds, isDH, spotOf, dropDH, setDH, lineupCheck, matchOrder, counted, KINDS, OWN_KINDS, kindLabel, kindFromTitle, INNINGS, PER, LINEUP, firstName, BENCH, INFIELD, OUTFIELD, POSITIONS, OUT_REASONS, DEFAULT_NAMES,
     uid, todayISO, addDays, pretty, posKind,
     makeGame, makeTeam, defaultDepth, normalizeTeam, normalizeGame,
     canPlay, depthRank, isOut, available, posOf, benchIn, nameOf,

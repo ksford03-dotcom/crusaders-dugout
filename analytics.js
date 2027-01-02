@@ -113,7 +113,7 @@
       if (!b.sub && b.pos !== "CR") spot++;          // a sub bats in the spot of the player above him; a courtesy runner has none
       if (isGuest(b.id)) return;
       const h = (by[b.id] = by[b.id] || { id: b.id, g: 0, ab: 0, r: 0, h: 0, rbi: 0, bb: 0, hbp: 0, so: 0, d2: 0, d3: 0, hr: 0, sb: 0, slots: [], log: [] });
-      h.g++; ["ab", "r", "h", "rbi", "bb", "hbp", "so", "d2", "d3", "hr", "sb"].forEach((k) => { h[k] += b[k] || 0; });
+      h.g++; ["ab", "r", "h", "rbi", "bb", "hbp", "so", "d2", "d3", "hr", "sb"].forEach((k) => { h[k] += b[k] || 0; }); if (b.sf) h.sf = (h.sf || 0) + b.sf;
       if (b.pos !== "CR" && !(NINE && spot > NINE)) h.slots.push(spot);   // below the ninth spot: a pitcher who didn't bat, or a late sub
       h.log.push({ date: g.date, opp: g.opp, res: result(g), ab: b.ab, h: b.h, bb: (b.bb || 0) + (b.hbp || 0), so: b.so, sb: b.sb || 0, xbh: (b.d2 || 0) + (b.d3 || 0) + (b.hr || 0), r: b.r, rbi: b.rbi });
     }); });
@@ -121,7 +121,7 @@
       const pa = h.ab + h.bb + h.hbp, s1 = h.h - h.d2 - h.d3 - h.hr, tb = s1 + 2 * h.d2 + 3 * h.d3 + 4 * h.hr;
       const lw = (LW.bb * (h.bb + h.hbp) + LW.s1 * s1 + LW.s2 * h.d2 + LW.s3 * h.d3 + LW.hr * h.hr + LW.sb * h.sb);
       return { ...h, pa, s1, tb,
-        avg: h.ab ? h.h / h.ab : 0, obp: pa ? (h.h + h.bb + h.hbp) / pa : 0, slg: h.ab ? tb / h.ab : 0,
+        avg: h.ab ? h.h / h.ab : 0, obp: pa ? (h.h + h.bb + h.hbp) / (pa + (h.sf || 0)) : 0, slg: h.ab ? tb / h.ab : 0,
         iso: h.ab ? (tb - h.h) / h.ab : 0, kPct: pa ? h.so / pa : 0, bbPct: pa ? (h.bb + h.hbp) / pa : 0,
         cPct: h.ab ? (h.ab - h.so) / h.ab : 0, sbRate: (s1 + h.bb + h.hbp) ? h.sb / (s1 + h.bb + h.hbp) : 0,
         lwPA: pa ? lw / pa : 0, slot: mean(h.slots) };

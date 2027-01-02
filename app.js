@@ -1377,7 +1377,7 @@
       const pitchers = d.rows.map((p) => ({ id: p.id, ip: p.ip, h: p.h, r: p.r, er: p.er, bb: p.bb, so: p.so, pitches: p.pitches || null, strikes: p.strikes || null }));
       const batting = (d.batting || []).map((b) => {
         const o = { id: C.matchPitcher(C.everyone(team, stats), show, b), pos: b.pos, ab: b.ab, r: b.r, h: b.h, rbi: b.rbi, bb: b.bb, so: b.so };
-        ["d2", "d3", "hr", "sb", "hbp", "sub"].forEach((k) => { if (b[k]) o[k] = b[k]; });
+        ["d2", "d3", "hr", "sb", "hbp", "sub", ...(TEAM.statsByType ? ["sac", "sf"] : [])].forEach((k) => { if (b[k]) o[k] = b[k]; });
         return o;
       });
       const res = { us: d.us, them: d.them, home: d.home, pitchers, starter: pitchers[0] ? pitchers[0].id : null, box: { batting, linescore: d.linescore, weHome: d.weHome, ...(TEAM.relentless ? { errors: C.errorIds(C.everyone(team, stats), show, d) } : {}) } };
@@ -1503,7 +1503,7 @@
     OBP: "On-base %: how often he reaches by hit, walk or HBP", SLG: "Slugging: total bases ÷ at-bats (rewards extra-base hits)",
     OPS: "OBP + SLG: one number for getting on and hitting for power", XBH: "Extra-base hits (2B + 3B + HR)", TB: "Total bases (1 per single, 2 per double…)",
     QAB: "Quality at-bats: 3+ pitches after 2 strikes, 6+ pitches, an extra-base hit, a hard-hit ball, a walk/HBP, or a sacrifice",
-    "QAB%": "Share of plate appearances that were quality at-bats" + (TEAM.relentless ? ", by GameChanger's rules. The coach's own count is in the Quality at-bats table below." : ""), "C%": "Contact %: at-bats without a strikeout",
+    "QAB%": "Share of plate appearances that were quality at-bats" + (TEAM.relentless ? ". Marked GC, it's GameChanger's count; otherwise it's the coach's own." : ""), "C%": "Contact %: at-bats without a strikeout",
     "BB/K": "Walks per strikeout (plate discipline)", "PS/PA": "Pitches seen per plate appearance", "2S+3%": "Share of PAs where he saw 3+ pitches after getting to 2 strikes",
     "6+%": "Share of PAs lasting 6+ pitches", "BA/RISP": "Batting average with runners on 2nd or 3rd", LOB: "Runners he left on base",
     "2OUTRBI": "RBIs with 2 outs", SAC: "Sacrifices", ROE: "Reached on error",
@@ -1533,24 +1533,39 @@
   const LOW_GOOD = { ERA: 1, WHIP: 1, BB: 1, "BB/INN": 1, BAA: 1, "P/IP": 1 };
   const statNum = (v) => { const n = parseFloat(String(v == null ? "" : v).replace(/[^0-9.\-]/g, "")); return isFinite(n) ? n : null; };
 
-  function PlayerStats({ team, stats, setSheet, season }) {
+  // the games a stats table can add up by itself: finished, with a box score, in this season and game type
+  const boxed = (games, stats, season, kind) => C.allResults(games, stats).filter((g) => g.box && (season === "all" || g.season === season) && (kind === "all" ? !g.exhibition : g.kind === kind));
+  function PlayerStats({ team, games, stats, S, setSheet, season, kind }) {
     const all = (stats && stats.seasons) || [];
-    const seasons = season === "all" ? all : all.filter((x) => x.label === season);
+    let seasons = season === "all" ? all : all.filter((x) => x.label === season);
+    // a game type, or a season with no GameChanger export yet, comes from box scores
+    const byType = !!TEAM.statsByType && kind !== "all", fill = TEAM.statsByType ? (byType ? [season] : (season === "all" ? C.seasonLabels(games, stats) : [season]).filter((l) => !all.some((x) => x.label === l && Object.keys(x.show || {}).length))) : [];
+    const added = fill.map((l) => ({ l, G: boxed(games, stats, l, kind) })).filter((x) => x.G.length).map(({ l, G }) => {
+      const show = {}, pitch = {};
+      G.forEach((g) => { g.box.batting.forEach((b) => { show[b.id] = 1; }); (g.pitchers || []).forEach((p) => { pitch[p.id] = 1; }); });
+      Object.keys(show).forEach((id) => { show[id] = C.boxBatting(G, id); }); Object.keys(pitch).forEach((id) => { const q = C.boxPitching(G, id); if (q) pitch[id] = q; else delete pitch[id]; });
+      return { id: "box:" + l, label: l === "all" ? "All seasons" : l, roeTracked: true, show, pitch, n: G.length };
+    });
+    seasons = byType ? added : [...seasons, ...added];
+    const fromBox = added.length > 0, where = `${season === "all" ? "All seasons" : season}${byType ? " · " + C.kindLabel(kind) : ""}`;
     const [sort, setSort] = useState({ col: "OBP", dir: -1 });
     const [mode, setMode] = useState("bat");
     const [legend, setLegend] = useState(false);
     if (!seasons.length) {
-      return html`<div className="sec-t">Player stats</div><div className="dim small">${all.length ? `No GameChanger stats imported for ${season}.` : "No stats yet. Import a GameChanger export from Setup → GameChanger stats."}</div>`;
+      return html`<div className="sec-t">Player stats</div><div className="dim small">${byType ? `No box scores for ${where} yet.` : all.length ? `No ${TEAM.statsByType ? "box scores or GameChanger stats" : "GameChanger stats imported"} for ${season}${TEAM.statsByType ? " yet" : ""}.` : "No stats yet. Import a GameChanger export from Setup → GameChanger stats."}</div>`;
     }
     const combined = seasons.length > 1;
     const se = combined ? { label: "All seasons", roeTracked: seasons.every((x) => x.roeTracked) } : seasons[0];
     const lineFor = (pid, pitch) => (pitch ? C.sumPitching(seasons.map((x) => (x.pitch || {})[pid])) : C.sumBatting(seasons.map((x) => (x.show || {})[pid])));
     const pitching = mode === "pitch";
-    const COLS = pitching ? PITCH_TBL : STAT_COLS;
+    // box scores don't have first-pitch strikes, opponents' average or GameChanger's quality at-bats; the coach's own QAB% stands in
+    const COLS = !fromBox ? (pitching ? PITCH_TBL : STAT_COLS) : pitching ? PITCH_TBL.filter(([k]) => k !== "FPS%" && k !== "BAA") : STAT_COLS.map((c) => (c[0] === "QAB%" ? ["QAB%", "QAB%"] : c)).filter(([k]) => k !== "QAB%" || TEAM.relentless);
+    const qab = fromBox && TEAM.relentless && !pitching ? window.CRU_REL.qabOf({ S, games }, season, kind) : null;
     let rows = team.roster.map((p) => ({ p, st: lineFor(p.id, pitching) }));
     // kids who left stay in the table for any season they have stats in
     C.formerPlayers(team, stats).forEach((p) => { const st = lineFor(p.id, pitching); if (st) rows.push({ p, st, left: true }); });
-    if (pitching) rows = rows.filter((r) => r.st);
+    if (qab) rows = rows.map((r) => (r.st ? { ...r, st: { ...r.st, "QAB%": qab[r.p.id] == null ? "-" : (qab[r.p.id] * 100).toFixed(2) } } : r));
+    if (pitching || byType) rows = rows.filter((r) => r.st);
     const v = (r) => (r.st ? statNum(r.st[sort.col]) : null);
     rows.sort((a, b) => {
       const x = v(a), y = v(b);
@@ -1564,7 +1579,7 @@
     return html`
       <div className="sec-t row" style=${{ justifyContent: "space-between" }}>
         <span>Player stats</span>
-        <span className="dim small">${se.label}</span>
+        <span className="dim small">${byType ? where : se.label}</span>
       </div>
       <div className="row" style=${{ gap: 4, marginBottom: 6 }}>
         <button className=${"chip sm" + (!pitching ? " on" : "")} onClick=${() => switchMode("bat")}>Hitting</button>
@@ -1572,7 +1587,7 @@
         <button className="chip sm" style=${{ marginLeft: "auto" }} onClick=${() => setLegend(true)}>Legend</button>
       </div>
       ${legend ? html`<${Legend} pitching=${pitching} onClose=${() => setLegend(false)} />` : null}
-      ${pitching && !rows.length ? html`<div className="dim small">No pitching stats for ${se.label} yet. Re-import the GameChanger export to add them.</div>` : html`
+      ${pitching && !rows.length ? html`<div className="dim small">No pitching stats for ${byType ? where : se.label} yet.${fromBox ? "" : " Re-import the GameChanger export to add them."}</div>` : html`
       <div className="stwrap">
         <table className="stbl">
           <thead><tr>
@@ -1588,7 +1603,7 @@
         </table>
       </div>`}
       ${(pitching ? HELP_PIT : HELP_BAT)[sort.col] ? html`<div className="stathelp"><b>${(COLS.find((c) => c[0] === sort.col) || [sort.col, sort.col])[1]}</b> ${(pitching ? HELP_PIT : HELP_BAT)[sort.col]}</div>` : null}
-      <div className="dim small" style=${{ marginTop: 4 }}>Tap a column to sort, a player for everything on him. Scroll sideways for more.${!pitching && !se.roeTracked ? " Errors weren't scored this season, so reaching on an error counts as a hit." : ""}${pitching ? " Only kids who pitched are listed." : ""}${combined ? ` All-seasons totals are added up from each season; ${C.OWN_KINDS ? "game types" : "tournament vs league"} can't be split because GameChanger exports season totals.` : ""}</div>`;
+      <div className="dim small" style=${{ marginTop: 4 }}>Tap a column to sort, a player for everything on him. Scroll sideways for more.${!pitching && !se.roeTracked ? " Errors weren't scored this season, so reaching on an error counts as a hit." : ""}${pitching ? " Only kids who pitched are listed." : ""}${byType ? ` Added up from ${added[0].n} box score${added[0].n === 1 ? "" : "s"}.` : fromBox && !combined ? ` Added up from ${added[0].n} box score${added[0].n === 1 ? "" : "s"}, until you import the GameChanger export.` : ""}${combined && TEAM.statsByType ? " All-seasons totals are added up from each season." : combined ? ` All-seasons totals are added up from each season; ${C.OWN_KINDS ? "game types" : "tournament vs league"} can't be split because GameChanger exports season totals.` : ""}</div>`;
   }
 
   const DETAIL = [
@@ -1609,7 +1624,17 @@
     "1ST2OUT": "Innings, 2 outs in first 3 batters", "SB": "Steals allowed", "CS": "Caught stealing", "PIK": "Pickoffs", "LOB": "Left on base", "IP": "Innings" };
   const LABEL = { "K-L": "K looking", "C%": "Contact %", "QAB%": "Quality AB %", "PS/PA": "Pitches/PA", "2S+3%": "Battles with 2 strikes %", "6+%": "6+ pitch ABs %", "BA/RISP": "AVG, runners on 2nd/3rd", "2OUTRBI": "2-out RBI", "LOB": "Left on base", "TB": "Total bases" };
 
-  function PlayerSheet({ team, stats, notes, setNote, notesOn, canEdit, g, pid, setSheet, onClose }) {
+  // one player, split by game type
+  function ByType({ games, stats, pid, pitch }) {
+    const rows = C.KINDS.map(([k, l]) => { const G = boxed(games, stats, "all", k); return [l, pitch ? C.boxPitching(G, pid) : C.boxBatting(G, pid)]; }).filter((r) => r[1]);
+    const cols = pitch ? [["GP", "G"], ["IP", "IP"], ["ERA", "ERA"], ["WHIP", "WHIP"], ["SO", "K"], ["BB", "BB"]] : [["PA", "PA"], ["AVG", "AVG"], ["OBP", "OBP"], ["SLG", "SLG"], ["OPS", "OPS"], ["RBI", "RBI"]];
+    if (!rows.length) return null;
+    return html`<div style=${{ marginBottom: 10 }}><div className="sec-t">${pitch ? "Pitching" : "Hitting"} by game type</div>
+      <div className="stwrap"><table className="stbl"><thead><tr><th className="stick">Games</th>${cols.map(([k, l]) => html`<th key=${k}>${l}</th>`)}</tr></thead>
+        <tbody>${rows.map(([l, st]) => html`<tr key=${l}><td className="stick">${l}</td>${cols.map(([k]) => html`<td key=${k}>${st[k] === "-" ? "–" : st[k]}</td>`)}</tr>`)}</tbody></table></div></div>`;
+  }
+
+  function PlayerSheet({ team, games, stats, notes, setNote, notesOn, canEdit, g, pid, setSheet, onClose }) {
     const p = C.everyone(team, stats).find((x) => x.id === pid);
     if (!p) return null;
     const seasons = (stats && stats.seasons) || [];
@@ -1637,6 +1662,7 @@
       ${notesOn ? html`<div className="sec-t">🔒 Private notes</div>
         <textarea className="notes" rows="3" value=${(notes && notes[pid]) || ""} onChange=${(e) => setNote(pid, e.target.value)} placeholder="Only you can see these"></textarea>` : null}
 
+      ${TEAM.statsByType ? html`<${ByType} games=${games} stats=${stats} pid=${pid} /><${ByType} games=${games} stats=${stats} pid=${pid} pitch />` : null}
       ${seasons.map((se) => {
         const s0 = (se.show || {})[pid];
         if (!s0) return null;
@@ -1732,7 +1758,7 @@
           <span className="dim">›</span>
         </div>`)}
       </div>` : null}
-      <${PlayerStats} ...${ctx} season=${season} />
+      <${PlayerStats} ...${ctx} season=${season} kind=${kind} />
       ${TEAM.relentless ? html`<${window.CRU_REL.StatsTable} ...${ctx} season=${season} kind=${kind} /><${window.CRU_REL.QabTable} ...${ctx} season=${season} kind=${kind} />` : null}
       <div className="dim small" style=${{ textAlign: "center", margin: "16px 0 4px", opacity: .6 }}>App version ${window.CRU_VERSION || "?"}</div>
       ${TEAM.noSits ? null : html`<div className="sec-t">Sit totals <span className="dim small">(${season === "all" ? "all" : season} final games in the app)</span></div>

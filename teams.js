@@ -39,6 +39,7 @@
       springOnly: true,                 // one season a school year: no Fall
       dh: true,                         // designated hitter, high school rule 3-1-4
       relentless: true,                 // the coach's Relentless Chart (relentless.js)
+      statsByType: true,                // player stats follow the game type buttons, added up from box scores
       noSits: true,                     // don't count or show innings sat
       leadersOnly: true,                // season awards: team leaders, not one for every kid
       fillByDepth: true,                // fill the field from the depth chart instead of sharing bench time
